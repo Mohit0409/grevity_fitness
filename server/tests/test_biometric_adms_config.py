@@ -19,7 +19,7 @@ class BiometricAdmsConfigTests(unittest.TestCase):
         self.assertEqual(settings.biometric_adms_real_outbound_serials, ())
         self.assertEqual(settings.biometric_adms_real_outbound_pins, ())
 
-    def test_real_outbound_requires_listener_serial_and_exactly_one_user_id(self) -> None:
+    def test_real_outbound_requires_listener_exactly_one_serial_and_one_user_id(self) -> None:
         with self.assertRaises(ValueError):
             Settings.load(root_dir=ROOT, environ={
                 "SECRET_KEY": SECRET,
@@ -41,6 +41,14 @@ class BiometricAdmsConfigTests(unittest.TestCase):
                 "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254",
                 "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299,300",
             })
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={
+                "SECRET_KEY": SECRET,
+                "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254,OTHER-F09",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299",
+            })
         armed = Settings.load(root_dir=ROOT, environ={
             "SECRET_KEY": SECRET,
             "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
@@ -48,6 +56,7 @@ class BiometricAdmsConfigTests(unittest.TestCase):
             "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254",
             "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299",
         })
+        self.assertEqual(armed.biometric_adms_real_outbound_serials, ("NYU7251400254",))
         self.assertEqual(armed.biometric_adms_real_outbound_pins, ("299",))
 
     def test_production_lan_listener_requires_source_ip_allowlist(self) -> None:

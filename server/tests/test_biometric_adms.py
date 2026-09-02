@@ -360,6 +360,29 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         by_pin = {row["deviceUserId"]: row for row in armed.access_sync_status(device_id=real["id"])}
         self.assertIsNone(by_pin["300"]["command"])
 
+        wrong_serial = armed.create_device(
+            {
+                "name": "Wrong Serial F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "4", "deviceSerial": "OTHER-F09",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        wrong_member = self.software.create_customer_bundle(
+            {
+                "displayName": "Wrong Serial Member", "phone": "+919876543217",
+                "planId": "plan-basic-monthly", "amountPaidPaise": 0, "paymentMethod": "cash",
+            },
+            actor_admin_user_id="admin-1",
+        )["customer"]
+        armed.create_mapping(
+            {"deviceId": wrong_serial["id"], "deviceUserId": "299", "personId": wrong_member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=OTHER-F09"))
+        self.assertEqual((status, body), (200, "OK"))
+        wrong_status = armed.access_sync_status(device_id=wrong_serial["id"])[0]
+        self.assertIsNone(wrong_status["command"])
+
     def test_failed_wire_ack_retries_only_failed_part(self) -> None:
         member = self._member()
         self.biometric.create_mapping(

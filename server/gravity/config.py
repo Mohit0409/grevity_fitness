@@ -212,8 +212,8 @@ class Settings:
                 raise ValueError("Invalid F09 user ID in GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS")
         if biometric_adms_real_outbound_enabled and not biometric_adms_enabled:
             raise ValueError("Real F09 outbound requires GRAVITY_BIOMETRIC_ADMS_ENABLED=true")
-        if biometric_adms_real_outbound_enabled and not biometric_adms_real_outbound_serials:
-            raise ValueError("Real F09 outbound requires an explicit serial allowlist")
+        if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_serials) != 1:
+            raise ValueError("Controlled real F09 outbound requires exactly one allowed serial")
         if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_pins) != 1:
             raise ValueError("Controlled real F09 outbound requires exactly one allowed user ID")
 
@@ -317,8 +317,8 @@ class Settings:
                 raise RuntimeError("GRAVITY_TRUST_PROXY requires GRAVITY_TRUSTED_PROXY_CIDRS")
             if self.biometric_adms_enabled and self.biometric_adms_host != "127.0.0.1" and not self.biometric_adms_allowed_ips:
                 raise RuntimeError("LAN F09 ADMS requires GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS")
-            if self.biometric_adms_real_outbound_enabled and not self.biometric_adms_real_outbound_serials:
-                raise RuntimeError("Real F09 outbound requires an explicit serial allowlist")
+            if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_serials) != 1:
+                raise RuntimeError("Controlled real F09 outbound requires exactly one allowed serial")
             if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_pins) != 1:
                 raise RuntimeError("Controlled real F09 outbound requires exactly one allowed user ID")
 

@@ -22,7 +22,7 @@ GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=false
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS=
 ```
 
-A LAN listener is rejected in production unless `GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS` is set. Real outbound is rejected unless the ADMS listener is enabled, the exact F09 serial is allowlisted, and exactly one F09 user ID is allowlisted for the controlled member test.
+A LAN listener is rejected in production unless `GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS` is set. Real outbound is rejected unless the ADMS listener is enabled, exactly one F09 serial is allowlisted, and exactly one F09 user ID is allowlisted for the controlled member test. For Stage 2 that serial must be `NYU7251400254`.
 
 ## Before the maintenance window
 
@@ -84,6 +84,50 @@ Pass conditions for Stage 2:
 - disabling access removes only `userauthorize` and leaves the enrolled user/biometrics intact;
 - the same member is physically checked after disable and the expected access restriction is observed;
 - no unrelated F09 user changes occur.
+
+## Stage 2 one-member execution worksheet
+
+Do not begin this worksheet until the separate Stage 1 chat has explicitly reported `STAGE 1 PASS`. If the selected member/PIN is not already recorded, stop and ask for it before arming outbound.
+
+Record these values before arming anything:
+
+- Stage 1 result/evidence: `STAGE 1 PASS` / ______
+- Deployed Gravity Git SHA: ______
+- F09 serial observed by Gravity: `NYU7251400254`
+- Selected member: ______
+- Selected F09 user ID/PIN: ______
+- Selected member's pre-test physical access state (allowed/denied): ______
+- Pre-Stage-1 EasyGymFit ADMS rollback server address: ______
+- Pre-Stage-1 EasyGymFit ADMS rollback port: ______
+- Rollback capture evidence (photo/screenshot + timestamp): ______
+- EasyGymFit health before Stage 2: TCP 8088 ______ / web 8098 ______ / PostgreSQL 5442 ______
+- Unexplained pending/delivered real-device commands: must be `0`
+
+The EasyGymFit rollback address/port must come from the value captured from the F09 before Stage 1 changed its ADMS destination. Do not infer it from historical notes such as `192.168.1.8:8088`, and do not substitute Gravity's current Stage-1 target. If that rollback value was not captured, Stage 2 is blocked.
+
+Arm only this exact tuple:
+
+```text
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=true
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS=NYU7251400254
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS=<SELECTED_F09_USER_ID>
+```
+
+After restart, status must show real outbound `ARMED` with exactly `targets=1`. If the serial or PIN differs, or target count is not 1, set outbound false and stop.
+
+Controlled sequence:
+
+1. Refresh/reconcile access only for the selected F09 device/member. Confirm no command exists for any other PIN.
+2. Enable/authorize the selected PIN. Expected wire output is limited to `DATA UPDATE user` followed by `DATA UPDATE userauthorize` for that same PIN.
+3. For every delivered wire command, require the F09 acknowledgement `Return=0`. Gravity may then show `acknowledged`; this proves protocol acknowledgement only, not physical door access.
+4. Physically test the selected person at the door and record whether entry succeeds. This observation is the physical proof.
+5. Disable only the selected PIN's door authorization. Expected wire output is only `DATA DELETE userauthorize Pin=<SELECTED_F09_USER_ID>`. No `DATA DELETE user`, biometric-template, face-image, biodata, biophoto, or `ENROLL_BIO` command is permitted.
+6. Require `Return=0`, then physically test again and record the expected denial/restriction. Confirm the F09 user, fingerprint and face remain enrolled.
+7. Restore the selected PIN to its recorded pre-test access state before handoff. If the pre-test state was allowed, re-authorize only this same PIN and require `Return=0` plus a final physical access check. If the pre-test state was denied, leave it denied.
+8. Set `GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=false` immediately after the selected PIN is back at its pre-test state. Restart Gravity and confirm real outbound is disabled.
+9. Do not broaden the serial/PIN allowlists, do not synchronize other users, and do not uninstall or stop EasyGymFit. Hand the evidence back for parallel-run/full-sync planning.
+
+At every point, any command for another PIN, any nonzero return, any unexpected command type, or any mismatch between protocol ACK and observed door behavior is a Stage 2 failure and triggers immediate rollback.
 
 ## Immediate rollback
 
