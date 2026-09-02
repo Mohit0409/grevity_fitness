@@ -313,6 +313,7 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             biometric_adms_enabled=True,
             biometric_adms_real_outbound_enabled=True,
             biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("299",),
         )
         armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
         bridge = GravityBiometricAdmsBridge(armed)
@@ -342,6 +343,22 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
                 (real["id"],),
             ).fetchone()
         self.assertIsNone(reported)
+
+        other = self.software.create_customer_bundle(
+            {
+                "displayName": "Out-of-scope ADMS Member", "phone": "+919876543218",
+                "planId": "plan-basic-monthly", "amountPaidPaise": 0, "paymentMethod": "cash",
+            },
+            actor_admin_user_id="admin-1",
+        )["customer"]
+        armed.create_mapping(
+            {"deviceId": real["id"], "deviceUserId": "300", "personId": other["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual((status, body), (200, "OK"))
+        by_pin = {row["deviceUserId"]: row for row in armed.access_sync_status(device_id=real["id"])}
+        self.assertIsNone(by_pin["300"]["command"])
 
     def test_failed_wire_ack_retries_only_failed_part(self) -> None:
         member = self._member()

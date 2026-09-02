@@ -22,6 +22,7 @@ $admsRuntimeEnabled = [bool]($state -and $state.biometricAdmsEnabled)
 $admsHost = if ($state -and $state.biometricAdmsHost) { [string]$state.biometricAdmsHost } else { $configAdmsHost }
 $admsPort = if ($state -and $state.biometricAdmsPort) { [int]$state.biometricAdmsPort } else { $configAdmsPort }
 $realOutboundRuntime = [bool]($state -and $state.biometricAdmsRealOutboundEnabled)
+$realOutboundTargetCount = if ($state -and $null -ne $state.biometricAdmsRealOutboundTargetCount) { [int]$state.biometricAdmsRealOutboundTargetCount } else { 0 }
 $admsListening = $false
 if ($managed -and $admsRuntimeEnabled -and $admsPort) {
   $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $admsPort -ErrorAction SilentlyContinue)
@@ -35,11 +36,12 @@ $status = [pscustomobject]@{
     configuredEnabled=$admsConfigured; runtimeEnabled=$admsRuntimeEnabled
     host=$admsHost; port=$admsPort; listening=$admsListening
     configuredRealOutboundEnabled=$realOutboundConfigured; realOutboundEnabled=$realOutboundRuntime
+    realOutboundTargetCount=$realOutboundTargetCount
   }
 }
 if ($Json) { $status | ConvertTo-Json -Compress -Depth 4 }
 elseif ($healthy) {
-  $admsText = if ($admsConfigured) { " F09 ADMS=$admsHost`:$admsPort listening=$admsListening outbound=$realOutboundRuntime." } else { ' F09 ADMS=disabled.' }
+  $admsText = if ($admsConfigured) { " F09 ADMS=$admsHost`:$admsPort listening=$admsListening outbound=$realOutboundRuntime targets=$realOutboundTargetCount." } else { ' F09 ADMS=disabled.' }
   Write-Host "Gravity Fitness is healthy (PID $processId) at $($context.HealthUrl).$admsText" -ForegroundColor Green
 }
 elseif ($running -and -not $managed) { Write-Host "PID $processId is live but is not provably owned by this Gravity checkout." -ForegroundColor Red }

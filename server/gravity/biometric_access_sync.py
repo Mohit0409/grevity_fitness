@@ -100,16 +100,19 @@ class BiometricAccessSyncService:
         serial = str(device["device_serial"] or "")
         return device["connection_mode"] == "adms" and serial.startswith("SIM-")
 
-    def outbound_device_allowed(self, device) -> bool:
+    def outbound_device_allowed(self, device, device_user_id: str | None = None) -> bool:
         if self._simulator_device(device):
             return True
         serial = str(device["device_serial"] or "").strip()
         if device["connection_mode"] != "adms" or not serial or self.settings is None:
             return False
-        return bool(
+        allowed = bool(
             self.settings.biometric_adms_real_outbound_enabled
             and serial in self.settings.biometric_adms_real_outbound_serials
         )
+        if not allowed or device_user_id is None:
+            return allowed
+        return str(device_user_id).strip() in self.settings.biometric_adms_real_outbound_pins
     def _open_command(self, connection, device_id: str, device_user_id: str, action: str, payload_json: str):
         return connection.execute(
             "SELECT id FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
@@ -118,7 +121,7 @@ class BiometricAccessSyncService:
         ).fetchone()
 
     def _queue(self, connection, device, desired: Mapping[str, object]) -> str | None:
-        if not self.outbound_device_allowed(device):
+        if not self.outbound_device_allowed(device, str(desired["device_user_id"])):
             return None
         action = "upsert_user" if desired["enabled"] else "disable_user"
         payload = {
@@ -354,6 +357,9 @@ class BiometricAccessSyncService:
             if command is None:
                 connection.commit()
                 return []
+            if not self.outbound_device_allowed(device, str(command["device_user_id"])):
+                connection.commit()
+                return []
             payload = loads(command["payload_json"])
             wire_commands = self._wire_commands(command, payload)
             expected_ids = [self._wire_id(text) for text in wire_commands]
@@ -401,6 +407,8 @@ class BiometricAccessSyncService:
             ).fetchone()
             if command is None:
                 raise ValueError("no delivered F09 command is awaiting acknowledgement")
+            if not self.outbound_device_allowed(device, str(command["device_user_id"])):
+                raise ValueError("F09 outbound acknowledgement target is not allowed")
             payload = loads(command["payload_json"])
             wire_commands = self._wire_commands(command, payload)
             by_id = {self._wire_id(text): text for text in wire_commands}

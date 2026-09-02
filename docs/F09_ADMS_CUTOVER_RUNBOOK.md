@@ -14,14 +14,15 @@ This runbook replaces EasyGymFit's ADMS role only during an explicitly approved 
 
 ## Gravity fail-closed configuration
 
-Normal production configuration keeps both controls off:
+Normal production configuration keeps the listener/outbound controls off and no real user ID armed:
 
 ```text
 GRAVITY_BIOMETRIC_ADMS_ENABLED=false
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=false
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS=
 ```
 
-A LAN listener is rejected in production unless `GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS` is set. Real outbound is rejected unless the ADMS listener is enabled and an exact serial allowlist is present.
+A LAN listener is rejected in production unless `GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS` is set. Real outbound is rejected unless the ADMS listener is enabled, the exact F09 serial is allowlisted, and exactly one F09 user ID is allowlisted for the controlled member test.
 
 ## Before the maintenance window
 
@@ -45,6 +46,7 @@ GRAVITY_BIOMETRIC_ADMS_PORT=8088
 GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS=192.168.1.201
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=false
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS=
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS=
 ```
 
 Restart Gravity and run the network audit. The Admin web server must remain loopback-only; only the ADMS listener is LAN-facing and it accepts requests only from the F09 source IP.
@@ -64,11 +66,12 @@ Any failure means rollback immediately; do not arm outbound.
 
 ## Stage 2: one controlled outbound test
 
-Only after Stage 1 passes, arm exactly the known F09 serial:
+Only after Stage 1 passes, arm exactly the known F09 serial and exactly one selected member's F09 user ID:
 
 ```text
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED=true
 GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS=NYU7251400254
+GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS=<SELECTED_F09_USER_ID>
 ```
 
 Restart Gravity, verify the displayed state says real outbound is ARMED, and perform one controlled member access change. Expected commands are limited to `DATA UPDATE user`, `DATA UPDATE userauthorize`, or `DATA DELETE userauthorize`. Gravity has no encoder for biometric templates, face images, `ENROLL_BIO`, or `DATA DELETE user`.

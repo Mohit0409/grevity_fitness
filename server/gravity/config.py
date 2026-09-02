@@ -119,6 +119,7 @@ class Settings:
     biometric_adms_allowed_ips: tuple[str, ...]
     biometric_adms_real_outbound_enabled: bool
     biometric_adms_real_outbound_serials: tuple[str, ...]
+    biometric_adms_real_outbound_pins: tuple[str, ...]
 
     @classmethod
     def load(
@@ -200,13 +201,21 @@ class Settings:
         biometric_adms_real_outbound_serials = tuple(
             value.strip() for value in values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS", "").split(",") if value.strip()
         )
+        biometric_adms_real_outbound_pins = tuple(
+            value.strip() for value in values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS", "").split(",") if value.strip()
+        )
         for serial in biometric_adms_real_outbound_serials:
             if not re.fullmatch(r"[A-Za-z0-9._-]{4,64}", serial):
                 raise ValueError("Invalid F09 serial in GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS")
+        for pin in biometric_adms_real_outbound_pins:
+            if not re.fullmatch(r"[A-Za-z0-9_.@+-]{1,64}", pin):
+                raise ValueError("Invalid F09 user ID in GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS")
         if biometric_adms_real_outbound_enabled and not biometric_adms_enabled:
             raise ValueError("Real F09 outbound requires GRAVITY_BIOMETRIC_ADMS_ENABLED=true")
         if biometric_adms_real_outbound_enabled and not biometric_adms_real_outbound_serials:
             raise ValueError("Real F09 outbound requires an explicit serial allowlist")
+        if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_pins) != 1:
+            raise ValueError("Controlled real F09 outbound requires exactly one allowed user ID")
 
         for origin in additional_origins:
             parsed_origin = urlsplit(origin)
@@ -285,6 +294,7 @@ class Settings:
             biometric_adms_allowed_ips=biometric_adms_allowed_ips,
             biometric_adms_real_outbound_enabled=biometric_adms_real_outbound_enabled,
             biometric_adms_real_outbound_serials=biometric_adms_real_outbound_serials,
+            biometric_adms_real_outbound_pins=biometric_adms_real_outbound_pins,
         )
 
     @property
@@ -309,6 +319,8 @@ class Settings:
                 raise RuntimeError("LAN F09 ADMS requires GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS")
             if self.biometric_adms_real_outbound_enabled and not self.biometric_adms_real_outbound_serials:
                 raise RuntimeError("Real F09 outbound requires an explicit serial allowlist")
+            if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_pins) != 1:
+                raise RuntimeError("Controlled real F09 outbound requires exactly one allowed user ID")
 
     @property
     def firebase_client_configured(self) -> bool:

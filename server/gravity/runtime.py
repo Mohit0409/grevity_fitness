@@ -107,6 +107,7 @@ class RuntimeLease:
             "biometricAdmsHost": self.settings.biometric_adms_host,
             "biometricAdmsPort": self.settings.biometric_adms_port,
             "biometricAdmsRealOutboundEnabled": self.settings.biometric_adms_real_outbound_enabled,
+            "biometricAdmsRealOutboundTargetCount": len(self.settings.biometric_adms_real_outbound_pins),
             "startedAt": datetime.now(timezone.utc).isoformat(),
         }
         temporary_pid = self.pid_file.with_suffix(".pid.tmp")

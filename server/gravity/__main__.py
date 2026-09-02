@@ -216,7 +216,11 @@ def main() -> int:
             if adms_server is not None:
                 bound_host, bound_port = adms_server.server_address[:2]
                 print(f"Gravity F09 ADMS listening on http://{bound_host}:{bound_port}")
-                print("Gravity F09 real outbound: " + ("ARMED" if settings.biometric_adms_real_outbound_enabled else "disabled"))
+                outbound_state = (
+                    f"ARMED (targets={len(settings.biometric_adms_real_outbound_pins)})"
+                    if settings.biometric_adms_real_outbound_enabled else "disabled"
+                )
+                print("Gravity F09 real outbound: " + outbound_state)
             server.serve_forever(poll_interval=0.25)
     except RuntimeLeaseError as error:
         logger.error("runtime_lease_failed", extra={"event_data": {"error": str(error)}})
