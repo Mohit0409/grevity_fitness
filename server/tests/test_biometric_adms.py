@@ -179,6 +179,178 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         self.assertIn("deviceSerial", caught.exception.fields)
 
 
+    def test_simulator_getrequest_delivers_real_wire_commands_and_acks(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping(
+            {"deviceId": self.device["id"], "deviceUserId": "201", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        status, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        self.assertEqual(status, 200)
+        commands = body.splitlines()
+        self.assertEqual(len(commands), 2)
+        self.assertIn("DATA UPDATE user ", commands[0])
+        self.assertIn("Pin=201", commands[0])
+        self.assertIn("DATA UPDATE userauthorize ", commands[1])
+        ids = [int(command.split(":", 2)[1]) for command in commands]
+        status, response = self.bridge.handle(
+            parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=SIM-F09-ADMS",
+                f"ID={ids[0]}&Return=0&CMD=DATA UPDATE",
+            )
+        )
+        self.assertEqual((status, response), (200, "OK"))
+        state = self.biometric.access_sync_status(device_id=self.device["id"])[0]
+        self.assertEqual(state["command"]["state"], "delivered")
+        status, response = self.bridge.handle(
+            parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=SIM-F09-ADMS",
+                f"ID={ids[1]}&Return=0&CMD=DATA UPDATE",
+            )
+        )
+        self.assertEqual((status, response), (200, "OK"))
+        state = self.biometric.access_sync_status(device_id=self.device["id"])[0]
+        self.assertEqual(state["command"]["state"], "acked")
+        self.assertEqual(state["latestStage"], "device_confirmed")
+        with self.database.session() as connection:
+            reported = connection.execute(
+                "SELECT enabled FROM biometric_device_users WHERE device_id=? AND device_user_id='201'",
+                (self.device["id"],),
+            ).fetchone()
+        self.assertTrue(bool(reported["enabled"]))
+
+    def test_simulator_retry_sends_only_missing_wire_ack(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping(
+            {"deviceId": self.device["id"], "deviceUserId": "202", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        _, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        commands = body.splitlines()
+        ids = [int(command.split(":", 2)[1]) for command in commands]
+        self.bridge.handle(
+            parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=SIM-F09-ADMS",
+                f"ID={ids[0]}&Return=0&CMD=DATA UPDATE",
+            )
+        )
+        with self.database.session() as connection:
+            connection.execute(
+                "UPDATE biometric_access_commands SET delivered_at=? WHERE device_id=? AND state='delivered'",
+                (self.clock.value - 120, self.device["id"]),
+            )
+            connection.commit()
+        recovered = self.biometric.access_sync.recover_commands(
+            actor_admin_user_id="admin-1", retry_after_seconds=60, max_attempts=3
+        )
+        self.assertEqual(recovered["requeued"], 1)
+        _, retry_body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        self.assertEqual(retry_body.splitlines(), [commands[1]])
+
+    def test_real_f09_getrequest_stays_hard_blocked(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Live Gym F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "2", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            },
+            actor_admin_user_id="admin-1",
+        )["device"]
+        with self.database.session() as connection:
+            connection.execute(
+                "INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) "
+                "VALUES ('manual-live-block',?,?,?,?,?,'pending',?)",
+                (real["id"], "NYU7251400254", "999", "disable_user",
+                 '{"enabled":false,"name":"Blocked","pin":"999","valid_from":null,"valid_until":null}',
+                 self.clock.value),
+            )
+            connection.commit()
+        status, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254")
+        )
+        self.assertEqual((status, body), (200, "OK"))
+        with self.database.session() as connection:
+            state = connection.execute(
+                "SELECT state,attempts FROM biometric_access_commands WHERE id='manual-live-block'"
+            ).fetchone()
+        self.assertEqual((state["state"], int(state["attempts"])), ("pending", 0))
+
+
+    def test_failed_wire_ack_retries_only_failed_part(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping(
+            {"deviceId": self.device["id"], "deviceUserId": "203", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        _, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        commands = body.splitlines()
+        ids = [int(command.split(":", 2)[1]) for command in commands]
+        self.bridge.handle(
+            parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=SIM-F09-ADMS",
+                f"ID={ids[0]}&Return=0&CMD=DATA UPDATE",
+            )
+        )
+        status, _ = self.bridge.handle(
+            parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=SIM-F09-ADMS",
+                f"ID={ids[1]}&Return=-1&CMD=DATA UPDATE",
+            )
+        )
+        self.assertEqual(status, 200)
+        state = self.biometric.access_sync_status(device_id=self.device["id"])[0]
+        self.assertEqual(state["command"]["state"], "failed")
+        recovered = self.biometric.access_sync.recover_commands(
+            actor_admin_user_id="admin-1", retry_after_seconds=60, max_attempts=3
+        )
+        self.assertEqual(recovered["requeued"], 1)
+        _, retry_body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        self.assertEqual(retry_body.splitlines(), [commands[1]])
+
+    def test_disabling_member_only_removes_door_authorization(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping(
+            {"deviceId": self.device["id"], "deviceUserId": "204", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        _, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        commands = body.splitlines()
+        ack_body = "\n".join(
+            f"ID={int(command.split(':', 2)[1])}&Return=0&CMD=DATA UPDATE"
+            for command in commands
+        )
+        self.bridge.handle(
+            parse_adms_request("POST", "/iclock/devicecmd?SN=SIM-F09-ADMS", ack_body)
+        )
+        self.software.update_customer(
+            member["id"], {"status": "disabled"}, actor_admin_user_id="admin-1"
+        )
+        refreshed = self.biometric.refresh_person_access(
+            member["id"], actor_admin_user_id="admin-1"
+        )
+        self.assertEqual(refreshed["commandsQueued"], 1)
+        status, disable_body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("DATA DELETE userauthorize Pin=204", disable_body)
+        self.assertNotIn("DATA DELETE user Pin=204", disable_body)
+        self.assertNotIn("biodata", disable_body.casefold())
+        self.assertNotIn("biophoto", disable_body.casefold())
+
+
     def test_loopback_http_listener_feeds_same_admin_device_state(self) -> None:
         server = create_adms_server(self.bridge)
         thread = Thread(target=server.serve_forever, daemon=True)

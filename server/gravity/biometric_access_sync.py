@@ -7,7 +7,7 @@ from uuid import uuid4
 import time
 
 from .zkteco_adms_wire import (
-    encode_user_authorize_delete, encode_user_authorize_update, encode_user_update,
+    encode_user_authorize_delete, encode_user_authorize_update, encode_user_update, parse_command_ack,
 )
 
 
@@ -315,6 +315,140 @@ class BiometricAccessSyncService:
                 encode_user_authorize_update(base + 2, pin=pin),
             ]
         return [encode_user_authorize_delete(base + 1, pin=pin)]
+
+    @staticmethod
+    def _wire_id(command_text: str) -> int:
+        prefix, command_id, _ = command_text.split(":", 2)
+        if prefix != "C":
+            raise ValueError("invalid F09 wire command")
+        return int(command_id)
+
+    def _wire_commands(self, command, payload: Mapping[str, object]) -> list[str]:
+        return self._wire_preview(command, payload)
+
+    def poll_wire_commands(self, device_id: str) -> list[str]:
+        """Deliver only simulator commands; real F09 devices remain hard-blocked."""
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            if not self._simulator_device(device):
+                connection.commit()
+                return []
+            command = connection.execute(
+                "SELECT rowid AS protocol_id,* FROM biometric_access_commands "
+                "WHERE device_id=? AND state='pending' ORDER BY rowid LIMIT 1",
+                (device_id,),
+            ).fetchone()
+            if command is None:
+                connection.commit()
+                return []
+            payload = loads(command["payload_json"])
+            wire_commands = self._wire_commands(command, payload)
+            expected_ids = [self._wire_id(text) for text in wire_commands]
+            acked_ids = {int(value) for value in loads(command["wire_acked_ids_json"] or "[]")}
+            missing = [
+                text for text in wire_commands
+                if self._wire_id(text) not in acked_ids
+            ]
+            if not missing:
+                connection.execute(
+                    "UPDATE biometric_access_commands SET state='acked',completed_at=? WHERE id=?",
+                    (self._now(), command["id"]),
+                )
+                connection.commit()
+                return []
+            now = self._now()
+            connection.execute(
+                "UPDATE biometric_access_commands SET state='delivered',attempts=attempts+1,"
+                "delivered_at=?,wire_expected_ids_json=? WHERE id=?",
+                (now, dumps(expected_ids, separators=(",", ":")), command["id"]),
+            )
+            self._audit(
+                connection, device_id, "sent", device_user_id=command["device_user_id"],
+                command_id=command["id"],
+                detail={"attempt": int(command["attempts"]) + 1, "wireIds": expected_ids},
+            )
+            connection.commit()
+            return missing
+
+    def acknowledge_wire_commands(self, device_id: str, body: str) -> dict[str, object]:
+        """Accept real-shaped acknowledgements only for simulator devices."""
+        lines = [line.strip() for line in str(body).splitlines() if line.strip()]
+        if not lines:
+            raise ValueError("F09 acknowledgement body is empty")
+        acknowledgements = [parse_command_ack(line) for line in lines]
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            if not self._simulator_device(device):
+                raise ValueError("F09 outbound acknowledgement is simulator-only")
+            command = connection.execute(
+                "SELECT rowid AS protocol_id,* FROM biometric_access_commands "
+                "WHERE device_id=? AND state='delivered' ORDER BY delivered_at,rowid LIMIT 1",
+                (device_id,),
+            ).fetchone()
+            if command is None:
+                raise ValueError("no delivered F09 command is awaiting acknowledgement")
+            payload = loads(command["payload_json"])
+            wire_commands = self._wire_commands(command, payload)
+            by_id = {self._wire_id(text): text for text in wire_commands}
+            expected_ids = set(by_id)
+            acked_ids = {int(value) for value in loads(command["wire_acked_ids_json"] or "[]")}
+            for ack in acknowledgements:
+                if ack.command_id not in expected_ids:
+                    raise ValueError("F09 acknowledgement ID does not match delivered command")
+                expected_verb = "DATA DELETE" if "DATA DELETE" in by_id[ack.command_id] else "DATA UPDATE"
+                if ack.command.strip().upper() != expected_verb:
+                    raise ValueError("F09 acknowledgement command does not match delivered command")
+                if ack.return_code != 0:
+                    connection.execute(
+                        "UPDATE biometric_access_commands SET state='failed',return_code=?,completed_at=?,wire_acked_ids_json=? WHERE id=?",
+                        (ack.return_code, self._now(), dumps(sorted(acked_ids), separators=(",", ":")), command["id"]),
+                    )
+                    self._audit(
+                        connection, device_id, "failed", device_user_id=command["device_user_id"],
+                        command_id=command["id"], detail={"wireId": ack.command_id, "returnCode": ack.return_code},
+                    )
+                    connection.commit()
+                    return {"state": "failed", "commandId": command["id"], "returnCode": ack.return_code}
+                acked_ids.add(ack.command_id)
+            complete = expected_ids.issubset(acked_ids)
+            now = self._now()
+            connection.execute(
+                "UPDATE biometric_access_commands SET wire_acked_ids_json=?,state=?,return_code=?,completed_at=? WHERE id=?",
+                (dumps(sorted(acked_ids), separators=(",", ":")), "acked" if complete else "delivered",
+                 0 if complete else None, now if complete else None, command["id"]),
+            )
+            if complete:
+                self._audit(
+                    connection, device_id, "acknowledged", device_user_id=command["device_user_id"],
+                    command_id=command["id"], detail={"wireIds": sorted(acked_ids), "returnCode": 0},
+                )
+                enabled = bool(payload.get("enabled"))
+                connection.execute(
+                    "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
+                    "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
+                    "display_name=excluded.display_name,enabled=excluded.enabled,synced_at=excluded.synced_at,raw_payload_json=excluded.raw_payload_json",
+                    (uuid4().hex, device_id, command["device_user_id"], payload.get("name"), None,
+                     1 if enabled else 0, now, self._payload_json({"source": "simulated-adms-wire"})),
+                )
+                desired = connection.execute(
+                    "SELECT person_id FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
+                    (device_id, command["device_user_id"]),
+                ).fetchone()
+                self._audit(
+                    connection, device_id, "device_confirmed",
+                    person_id=str(desired["person_id"]) if desired else None,
+                    device_user_id=command["device_user_id"], command_id=command["id"],
+                    detail={"enabled": enabled, "simulatorOnly": True},
+                )
+            connection.commit()
+        return {
+            "state": "acked" if complete else "delivered",
+            "commandId": command["id"],
+            "ackedWireIds": sorted(acked_ids),
+            "expectedWireIds": sorted(expected_ids),
+        }
 
     def simulate_next(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         with self.database.session() as connection:

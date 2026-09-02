@@ -109,10 +109,19 @@ class GravityBiometricAdmsBridge:
             return 200, "GET OPTION FROM: " + serial
 
         if request.path == "/iclock/getrequest" and request.method == "GET":
-            # Shadow-safe phase: Gravity emits no F09 commands.
-            return 200, "OK"
+            # Hard safety gate: only SIM-* devices receive outbound commands.
+            if not str(device["device_serial"] or "").strip().startswith("SIM-"):
+                return 200, "OK"
+            commands = self.service.access_sync.poll_wire_commands(device["id"])
+            return 200, "\n".join(commands) if commands else "OK"
 
         if request.path == "/iclock/devicecmd" and request.method == "POST":
+            if not str(device["device_serial"] or "").strip().startswith("SIM-"):
+                return 200, "OK"
+            try:
+                self.service.access_sync.acknowledge_wire_commands(device["id"], request.body)
+            except ValueError as error:
+                return 400, str(error)
             return 200, "OK"
 
         if request.path == "/iclock/cdata" and request.method == "POST":
