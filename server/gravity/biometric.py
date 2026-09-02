@@ -18,6 +18,7 @@ import time
 from cryptography.fernet import Fernet
 
 from .admin import AdminService
+from .biometric_access_sync import BiometricAccessSyncService
 from .database import Database
 
 
@@ -447,6 +448,7 @@ class BiometricService:
         self.adapters.setdefault("mock", MockBiometricAdapter())
         self.adapters.setdefault("adms", PassiveAdmsAdapter())
         self.adapters.setdefault("tcp", ZKTecoF09Adapter())
+        self.access_sync = BiometricAccessSyncService(database, admin_service, clock=clock)
 
     def _now(self) -> int:
         return int(self.clock())
@@ -850,6 +852,7 @@ class BiometricService:
                 connection.commit()
         except sqlite3.IntegrityError as error:
             raise BiometricConflict("This fingerprint ID or person is already linked on this machine") from error
+        self.access_sync.refresh_person(person_id, actor_admin_user_id=actor_admin_user_id)
         return {"mapping": row}
 
     def remove_mapping(self, mapping_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
@@ -868,8 +871,35 @@ class BiometricService:
                 target_id=row["person_id"],
                 metadata={"deviceId": row["device_id"], "deviceUserId": row["device_user_id"]},
             )
+            person = connection.execute("SELECT display_name FROM customers WHERE id=?", (row["person_id"],)).fetchone()
             connection.commit()
+        self.access_sync.disable_mapping(
+            row["device_id"], row["person_id"], row["device_user_id"],
+            person["display_name"] if person else row["device_user_id"], actor_admin_user_id=actor_admin_user_id,
+        )
         return {"removed": True}
+
+    def refresh_person_access(self, person_id: str, *, actor_admin_user_id: str) -> dict[str, int]:
+        result = self.access_sync.refresh_person(person_id, actor_admin_user_id=actor_admin_user_id)
+        return {"checked": result.checked, "changed": result.changed, "commandsQueued": result.commands_queued}
+
+    def refresh_device_access(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, int]:
+        result = self.access_sync.refresh_device(device_id, actor_admin_user_id=actor_admin_user_id)
+        return {"checked": result.checked, "changed": result.changed, "commandsQueued": result.commands_queued}
+
+    def reconcile_device_access(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, int]:
+        result = self.access_sync.reconcile_device(device_id, actor_admin_user_id=actor_admin_user_id)
+        return {"checked": result.checked, "commandsQueued": result.commands_queued,
+                "openCommands": result.open_commands, "unmanagedReported": result.unmanaged_reported}
+
+    def simulate_access_command(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        try:
+            return self.access_sync.simulate_next(device_id, actor_admin_user_id=actor_admin_user_id)
+        except (ValueError, LookupError) as error:
+            raise BiometricValidationError({"accessSync": str(error)}) from error
+
+    def access_sync_status(self, *, device_id: str = "") -> list[dict[str, object]]:
+        return self.access_sync.list_status(device_id=device_id)
 
     def list_mappings(self, *, person_id: str = "", device_id: str = "") -> list[dict[str, object]]:
         clauses = ["m.enabled=1"]

@@ -1,0 +1,423 @@
+﻿from __future__ import annotations
+
+from dataclasses import dataclass
+from json import dumps, loads
+from typing import Mapping
+from uuid import uuid4
+import time
+
+
+@dataclass(frozen=True, slots=True)
+class AccessRefreshSummary:
+    checked: int
+    changed: int
+    commands_queued: int
+
+
+@dataclass(frozen=True, slots=True)
+class AccessReconcileSummary:
+    checked: int
+    commands_queued: int
+    open_commands: int
+    unmanaged_reported: int
+
+
+class BiometricAccessSyncService:
+    """Desired F09 access state with simulator-only command execution."""
+
+    def __init__(self, database, admin_service, *, clock=time.time) -> None:
+        self.database = database
+        self.admin_service = admin_service
+        self.clock = clock
+
+    def _now(self) -> int:
+        return int(self.clock())
+    @staticmethod
+    def _payload_json(payload: Mapping[str, object]) -> str:
+        return dumps(dict(payload), sort_keys=True, separators=(",", ":"))
+
+    def _device(self, connection, device_id: str):
+        row = connection.execute(
+            "SELECT * FROM biometric_devices WHERE id=?", (device_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError("Biometric device not found")
+        return row
+
+    def _audit(
+        self,
+        connection,
+        device_id: str,
+        stage: str,
+        *,
+        person_id: str | None = None,
+        device_user_id: str | None = None,
+        command_id: str | None = None,
+        detail: Mapping[str, object] | None = None,
+    ) -> None:
+        connection.execute(
+            "INSERT INTO biometric_access_sync_audit(device_id,person_id,device_user_id,command_id,stage,detail_json,created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (device_id, person_id, device_user_id, command_id, stage,
+             self._payload_json(detail or {}), self._now()),
+        )
+    def _desired_for_mapping(self, connection, mapping):
+        person = connection.execute(
+            "SELECT id,display_name,person_type,status FROM customers WHERE id=? AND status!='deleted'",
+            (mapping["person_id"],),
+        ).fetchone()
+        if person is None:
+            raise LookupError("Mapped person not found")
+        enabled = person["status"] == "active"
+        valid_until = None
+        if person["person_type"] == "member":
+            membership = connection.execute(
+                "SELECT ends_at FROM memberships WHERE customer_id=? AND status='active' "
+                "AND starts_at<=? AND ends_at>? ORDER BY ends_at DESC LIMIT 1",
+                (person["id"], self._now(), self._now()),
+            ).fetchone()
+            enabled = enabled and membership is not None
+            valid_until = int(membership["ends_at"]) if membership is not None else None
+        return {
+            "device_id": mapping["device_id"],
+            "person_id": person["id"],
+            "device_user_id": mapping["device_user_id"],
+            "display_name": person["display_name"],
+            "enabled": bool(enabled),
+            "valid_until": valid_until,
+        }
+
+    @staticmethod
+    def _simulator_device(device) -> bool:
+        serial = str(device["device_serial"] or "")
+        return device["connection_mode"] == "adms" and serial.startswith("SIM-")
+    def _open_command(self, connection, device_id: str, device_user_id: str, action: str, payload_json: str):
+        return connection.execute(
+            "SELECT id FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
+            "AND action=? AND payload_json=? AND state IN ('pending','delivered') ORDER BY created_at DESC LIMIT 1",
+            (device_id, device_user_id, action, payload_json),
+        ).fetchone()
+
+    def _queue(self, connection, device, desired: Mapping[str, object]) -> str | None:
+        if not self._simulator_device(device):
+            return None
+        action = "upsert_user" if desired["enabled"] else "disable_user"
+        payload = {
+            "pin": desired["device_user_id"],
+            "name": desired["display_name"],
+            "enabled": bool(desired["enabled"]),
+            "valid_until": desired["valid_until"],
+        }
+        payload_json = self._payload_json(payload)
+        existing = self._open_command(
+            connection, device["id"], str(desired["device_user_id"]), action, payload_json
+        )
+        if existing is not None:
+            return None
+        command_id = uuid4().hex
+        connection.execute(
+            "INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) "
+            "VALUES (?,?,?,?,?,?,'pending',?)",
+            (command_id, device["id"], device["device_serial"], desired["device_user_id"], action, payload_json, self._now()),
+        )
+        self._audit(connection, device["id"], "desired", person_id=str(desired["person_id"]),
+                    device_user_id=str(desired["device_user_id"]), command_id=command_id,
+                    detail={"action": action, "simulatorOnly": True})
+        return command_id
+    def _upsert_desired(self, connection, device, desired: Mapping[str, object]) -> tuple[bool, bool]:
+        previous = connection.execute(
+            "SELECT display_name,enabled,valid_until,person_id FROM biometric_access_desired "
+            "WHERE device_id=? AND device_user_id=?",
+            (device["id"], desired["device_user_id"]),
+        ).fetchone()
+        changed = (
+            previous is None
+            or previous["display_name"] != desired["display_name"]
+            or bool(previous["enabled"]) != bool(desired["enabled"])
+            or previous["valid_until"] != desired["valid_until"]
+            or previous["person_id"] != desired["person_id"]
+        )
+        connection.execute(
+            "INSERT INTO biometric_access_desired(device_id,person_id,device_user_id,display_name,enabled,valid_until,updated_at) "
+            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
+            "person_id=excluded.person_id,display_name=excluded.display_name,enabled=excluded.enabled,"
+            "valid_until=excluded.valid_until,updated_at=excluded.updated_at",
+            (device["id"], desired["person_id"], desired["device_user_id"], desired["display_name"],
+             1 if desired["enabled"] else 0, desired["valid_until"], self._now()),
+        )
+        queued = bool(self._queue(connection, device, desired)) if changed else False
+        return changed, queued
+
+    def refresh_device(self, device_id: str, *, actor_admin_user_id: str) -> AccessRefreshSummary:
+        checked = changed = queued = 0
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            mappings = connection.execute(
+                "SELECT * FROM biometric_person_mappings WHERE device_id=? AND enabled=1 ORDER BY created_at",
+                (device_id,),
+            ).fetchall()
+            for mapping in mappings:
+                checked += 1
+                item = self._desired_for_mapping(connection, mapping)
+                did_change, did_queue = self._upsert_desired(connection, device, item)
+                changed += 1 if did_change else 0
+                queued += 1 if did_queue else 0
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_refreshed",
+                target_type="biometric_device", target_id=device_id,
+                metadata={"checked": checked, "changed": changed, "commandsQueued": queued, "simulatorOnly": True},
+            )
+            connection.commit()
+        return AccessRefreshSummary(checked, changed, queued)
+
+    def refresh_person(self, person_id: str, *, actor_admin_user_id: str) -> AccessRefreshSummary:
+        with self.database.session() as connection:
+            device_ids = [
+                str(row[0]) for row in connection.execute(
+                    "SELECT DISTINCT device_id FROM biometric_person_mappings WHERE person_id=? AND enabled=1",
+                    (person_id,),
+                ).fetchall()
+            ]
+        total = AccessRefreshSummary(0, 0, 0)
+        for device_id in device_ids:
+            item = self.refresh_device(device_id, actor_admin_user_id=actor_admin_user_id)
+            total = AccessRefreshSummary(
+                total.checked + item.checked,
+                total.changed + item.changed,
+                total.commands_queued + item.commands_queued,
+            )
+        return total
+    def disable_mapping(
+        self,
+        device_id: str,
+        person_id: str,
+        device_user_id: str,
+        display_name: str,
+        *,
+        actor_admin_user_id: str,
+    ) -> AccessRefreshSummary:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            desired = {
+                "device_id": device_id,
+                "person_id": person_id,
+                "device_user_id": device_user_id,
+                "display_name": display_name or device_user_id,
+                "enabled": False,
+                "valid_until": None,
+            }
+            did_change, did_queue = self._upsert_desired(connection, device, desired)
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_disabled",
+                target_type="customer", target_id=person_id,
+                metadata={"deviceId": device_id, "deviceUserId": device_user_id, "simulatorOnly": True},
+            )
+            connection.commit()
+        return AccessRefreshSummary(1, 1 if did_change else 0, 1 if did_queue else 0)
+
+    def _reported_user(self, connection, device_id: str, device_user_id: str):
+        return connection.execute(
+            "SELECT * FROM biometric_device_users WHERE device_id=? AND device_user_id=?",
+            (device_id, device_user_id),
+        ).fetchone()
+    @staticmethod
+    def _reported_matches(desired, reported) -> bool:
+        if reported is None:
+            return not bool(desired["enabled"])
+        if bool(reported["enabled"]) != bool(desired["enabled"]):
+            return False
+        if desired["enabled"] and (reported["display_name"] or "") != desired["display_name"]:
+            return False
+        return True
+
+    def _latest_stage(self, connection, device_id: str, device_user_id: str) -> str | None:
+        row = connection.execute(
+            "SELECT stage FROM biometric_access_sync_audit WHERE device_id=? AND device_user_id=? "
+            "ORDER BY id DESC LIMIT 1",
+            (device_id, device_user_id),
+        ).fetchone()
+        return str(row["stage"]) if row else None
+
+    def reconcile_device(self, device_id: str, *, actor_admin_user_id: str) -> AccessReconcileSummary:
+        checked = queued = open_commands = 0
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            desired_rows = connection.execute(
+                "SELECT * FROM biometric_access_desired WHERE device_id=? ORDER BY device_user_id",
+                (device_id,),
+            ).fetchall()
+            desired_pins = {str(row["device_user_id"]) for row in desired_rows}
+            for desired in desired_rows:
+                checked += 1
+                reported = self._reported_user(connection, device_id, str(desired["device_user_id"]))
+                if self._reported_matches(desired, reported):
+                    if self._latest_stage(connection, device_id, str(desired["device_user_id"])) != "device_confirmed":
+                        self._audit(
+                            connection, device_id, "device_confirmed",
+                            person_id=str(desired["person_id"]),
+                            device_user_id=str(desired["device_user_id"]),
+                            detail={"enabled": bool(desired["enabled"])},
+                        )
+                    continue
+                payload = {
+                    "device_id": device_id,
+                    "person_id": desired["person_id"],
+                    "device_user_id": desired["device_user_id"],
+                    "display_name": desired["display_name"],
+                    "enabled": bool(desired["enabled"]),
+                    "valid_until": desired["valid_until"],
+                }
+                before = connection.total_changes
+                command_id = self._queue(connection, device, payload)
+                if command_id:
+                    queued += 1
+                elif connection.total_changes == before:
+                    open_commands += 1
+            unmanaged = 0
+            for row in connection.execute(
+                "SELECT device_user_id FROM biometric_device_users WHERE device_id=?",
+                (device_id,),
+            ).fetchall():
+                if str(row["device_user_id"]) not in desired_pins:
+                    unmanaged += 1
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_reconciled",
+                target_type="biometric_device", target_id=device_id,
+                metadata={"checked": checked, "commandsQueued": queued,
+                          "openCommands": open_commands, "unmanagedReported": unmanaged,
+                          "simulatorOnly": True},
+            )
+            connection.commit()
+        return AccessReconcileSummary(checked, queued, open_commands, unmanaged)
+
+    def simulate_next(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            device = self._device(connection, device_id)
+            if not self._simulator_device(device):
+                raise ValueError("Access command execution is simulator-only")
+            command = connection.execute(
+                "SELECT * FROM biometric_access_commands WHERE device_id=? AND state='pending' "
+                "ORDER BY rowid LIMIT 1", (device_id,),
+            ).fetchone()
+            if command is None:
+                connection.commit()
+                return {"processed": False, "state": "idle"}
+            now = self._now()
+            connection.execute(
+                "UPDATE biometric_access_commands SET state='delivered',attempts=attempts+1,delivered_at=? WHERE id=?",
+                (now, command["id"]),
+            )
+            self._audit(connection, device_id, "sent", device_user_id=command["device_user_id"],
+                        command_id=command["id"], detail={"attempt": int(command["attempts"]) + 1})
+            payload = loads(command["payload_json"])
+            enabled = bool(payload.get("enabled"))
+            connection.execute(
+                "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
+                "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
+                "display_name=excluded.display_name,enabled=excluded.enabled,synced_at=excluded.synced_at,"
+                "raw_payload_json=excluded.raw_payload_json",
+                (uuid4().hex, device_id, command["device_user_id"], payload.get("name"), None,
+                 1 if enabled else 0, now, self._payload_json({"source": "simulated-access-sync"})),
+            )
+            connection.execute(
+                "UPDATE biometric_access_commands SET state='acked',return_code=0,completed_at=? WHERE id=?",
+                (now, command["id"]),
+            )
+            desired = connection.execute(
+                "SELECT person_id FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
+                (device_id, command["device_user_id"]),
+            ).fetchone()
+            self._audit(connection, device_id, "acknowledged",
+                        person_id=str(desired["person_id"]) if desired else None,
+                        device_user_id=command["device_user_id"], command_id=command["id"],
+                        detail={"returnCode": 0, "simulatorOnly": True})
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_command_simulated",
+                target_type="biometric_device", target_id=device_id,
+                metadata={"commandId": command["id"], "action": command["action"]},
+            )
+            connection.commit()
+        reconciliation = self.reconcile_device(device_id, actor_admin_user_id=actor_admin_user_id)
+        return {"processed": True, "commandId": command["id"], "action": command["action"],
+                "state": "acked", "reconciliation": reconciliation}
+    def recover_commands(
+        self,
+        *,
+        actor_admin_user_id: str,
+        retry_after_seconds: int = 60,
+        max_attempts: int = 3,
+    ) -> dict[str, int]:
+        now = self._now()
+        requeued = exhausted = 0
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT * FROM biometric_access_commands WHERE state IN ('delivered','failed')"
+            ).fetchall()
+            for row in rows:
+                if row["state"] == "delivered" and (
+                    row["delivered_at"] is None or now - int(row["delivered_at"]) < retry_after_seconds
+                ):
+                    continue
+                if int(row["attempts"]) >= max_attempts:
+                    connection.execute(
+                        "UPDATE biometric_access_commands SET state='exhausted',completed_at=? WHERE id=?",
+                        (now, row["id"]),
+                    )
+                    self._audit(connection, row["device_id"], "exhausted",
+                                device_user_id=row["device_user_id"], command_id=row["id"])
+                    exhausted += 1
+                else:
+                    connection.execute(
+                        "UPDATE biometric_access_commands SET state='pending',delivered_at=NULL WHERE id=?",
+                        (row["id"],),
+                    )
+                    self._audit(connection, row["device_id"], "requeued",
+                                device_user_id=row["device_user_id"], command_id=row["id"])
+                    requeued += 1
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_recovery",
+                target_type="system", target_id="biometric_access",
+                metadata={"requeued": requeued, "exhausted": exhausted, "simulatorOnly": True},
+            )
+            connection.commit()
+        return {"requeued": requeued, "exhausted": exhausted}
+
+    def list_status(self, *, device_id: str = "") -> list[dict[str, object]]:
+        clauses = []
+        args: list[object] = []
+        if device_id:
+            clauses.append("d.device_id=?")
+            args.append(device_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.database.session() as connection:
+            rows = connection.execute(
+                "SELECT d.*,c.display_name AS person_name,c.person_type,b.name AS device_name,b.device_serial,b.connection_mode "
+                "FROM biometric_access_desired d JOIN customers c ON c.id=d.person_id "
+                "JOIN biometric_devices b ON b.id=d.device_id "
+                f"{where} ORDER BY b.name,c.display_name COLLATE NOCASE,d.device_user_id",
+                args,
+            ).fetchall()
+            result = []
+            for row in rows:
+                command = connection.execute(
+                    "SELECT id,action,state,attempts,return_code,created_at,completed_at FROM biometric_access_commands "
+                    "WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 1",
+                    (row["device_id"], row["device_user_id"]),
+                ).fetchone()
+                stage = self._latest_stage(connection, row["device_id"], row["device_user_id"])
+                result.append({
+                    "deviceId": row["device_id"], "deviceName": row["device_name"],
+                    "deviceSerial": row["device_serial"], "deviceUserId": row["device_user_id"],
+                    "personId": row["person_id"], "personName": row["person_name"],
+                    "personType": row["person_type"], "desiredEnabled": bool(row["enabled"]),
+                    "validUntil": int(row["valid_until"]) if row["valid_until"] is not None else None,
+                    "latestStage": stage, "simulatorOnly": str(row["device_serial"] or "").startswith("SIM-"),
+                    "command": dict(command) if command is not None else None,
+                })
+        return result
+

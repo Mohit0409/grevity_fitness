@@ -157,6 +157,11 @@ test('biometric attendance and device workspaces are usable on mobile', async ({
       mappings: [{ id: 'map-1', deviceId: 'device-1', deviceName: 'Mock F09', deviceUserId: '101', person: { displayName: 'Rahul Sharma', personType: 'member' } }],
     }),
   }));
+  await page.route('**/api/admin/biometric/access-sync', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ accessSync: [{ deviceId: 'device-1', deviceUserId: '101', desiredEnabled: true, latestStage: 'device_confirmed', command: { state: 'acked' } }] }),
+  }));
   await page.route('**/api/admin/customers?*', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
@@ -176,4 +181,5 @@ test('biometric attendance and device workspaces are usable on mobile', async ({
   await expect(page.locator('#viewTitle')).toHaveText('Biometric Devices');
   await expect(page.locator('#biometricDevices')).toContainText('Mock F09');
   await expect(page.locator('#biometricMappings')).toContainText('user 101');
+  await expect(page.locator('#biometricMappings')).toContainText('access enabled / device confirmed');
 });

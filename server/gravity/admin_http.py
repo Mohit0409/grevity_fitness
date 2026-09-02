@@ -453,6 +453,9 @@ def _customers(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     result = handler.server.admin_software_service.create_customer_bundle(
         payload, actor_admin_user_id=session.admin_user_id
     )
+    handler.server.biometric_service.refresh_person_access(
+        str(result["customer"]["id"]), actor_admin_user_id=session.admin_user_id
+    )
     return _json(handler, HTTPStatus.CREATED, result, request_id, send_body)
 
 
@@ -497,6 +500,9 @@ def _customer_detail(handler: Any, customer_id: str, request_id: str, send_body:
     customer = handler.server.admin_software_service.update_customer(
         customer_id, payload, actor_admin_user_id=session.admin_user_id
     )
+    handler.server.biometric_service.refresh_person_access(
+        customer_id, actor_admin_user_id=session.admin_user_id
+    )
     return _json(handler, HTTPStatus.OK, {"customer": customer}, request_id, send_body)
 
 
@@ -517,6 +523,9 @@ def _customer_renew(handler: Any, customer_id: str, request_id: str, send_body: 
         payload,
         actor_admin_user_id=session.admin_user_id,
         idempotency_key=_idempotency_key(handler),
+    )
+    handler.server.biometric_service.refresh_person_access(
+        customer_id, actor_admin_user_id=session.admin_user_id
     )
     return _json(handler, HTTPStatus.CREATED, result, request_id, send_body)
 
@@ -894,6 +903,37 @@ def _attendance_export(handler: Any, request_id: str, send_body: bool) -> HTTPSt
     return HTTPStatus.OK
 
 
+def _biometric_access_status(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "attendance.view")
+    device_id = parse_qs(urlsplit(handler.path).query).get("deviceId", [""])[0]
+    rows = handler.server.biometric_service.access_sync_status(device_id=device_id)
+    return _json(handler, HTTPStatus.OK, {"accessSync": rows}, request_id, send_body)
+
+
+def _biometric_access_action(handler: Any, device_id: str, action: str, request_id: str, send_body: bool) -> HTTPStatus:
+    origin_failure = _same_origin(handler, request_id, send_body)
+    if origin_failure is not None:
+        return origin_failure
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "biometric.manage")
+    _require_csrf(handler, session)
+    handler._require_empty_body()
+    if action == "refresh":
+        result = handler.server.biometric_service.refresh_device_access(device_id, actor_admin_user_id=session.admin_user_id)
+    elif action == "reconcile":
+        result = handler.server.biometric_service.reconcile_device_access(device_id, actor_admin_user_id=session.admin_user_id)
+    else:
+        if handler.server.settings.production:
+            return _json(handler, HTTPStatus.NOT_FOUND, {"error": "not_found"}, request_id, send_body)
+        result = handler.server.biometric_service.simulate_access_command(device_id, actor_admin_user_id=session.admin_user_id)
+    return _json(handler, HTTPStatus.OK, result, request_id, send_body)
+
+
 def _biometric_simulate(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     if handler.server.settings.production:
         return _json(handler, HTTPStatus.NOT_FOUND, {"error": "not_found"}, request_id, send_body)
@@ -950,6 +990,8 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
             return handler._method_not_allowed({"GET", "HEAD", "POST"}, request_id, send_body)
         if path == "/api/admin/biometric/unmatched" and handler.command in {"GET", "HEAD"}:
             return _biometric_unmatched(handler, request_id, send_body)
+        if path == "/api/admin/biometric/access-sync" and handler.command in {"GET", "HEAD"}:
+            return _biometric_access_status(handler, request_id, send_body)
         if path == "/api/admin/biometric/simulate" and handler.command == "POST":
             return _biometric_simulate(handler, request_id, send_body)
         if path.startswith("/api/admin/biometric/mappings/"):
@@ -958,6 +1000,13 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
                 if handler.command == "DELETE":
                     return _biometric_mapping_delete(handler, mapping_id, request_id, send_body)
                 return handler._method_not_allowed({"DELETE"}, request_id, send_body)
+        for suffix, action in (("/access-refresh", "refresh"), ("/access-reconcile", "reconcile"), ("/access-simulate", "simulate")):
+            if path.startswith("/api/admin/biometric/devices/") and path.endswith(suffix):
+                device_id = path.removeprefix("/api/admin/biometric/devices/").removesuffix(suffix).strip("/")
+                if device_id and "/" not in device_id:
+                    if handler.command == "POST":
+                        return _biometric_access_action(handler, device_id, action, request_id, send_body)
+                    return handler._method_not_allowed({"POST"}, request_id, send_body)
         if path.startswith("/api/admin/biometric/devices/") and path.endswith("/test"):
             device_id = path.removeprefix("/api/admin/biometric/devices/").removesuffix("/test").strip("/")
             if device_id and "/" not in device_id:

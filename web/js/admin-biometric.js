@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, devices: [], mappings: [], people: [], searchTimer: null, attendanceTimer: null, editingDevice: null };
+  const state = { admin: null, devices: [], mappings: [], accessSync: [], people: [], searchTimer: null, attendanceTimer: null, editingDevice: null };
   const core = () => window.GravityAdminCore;
 
   function hasPermission(permission) { return core()?.hasPermission(permission) || false; }
@@ -213,12 +213,14 @@
     devicesPanel?.setAttribute('aria-busy', 'true');
     mappingsPanel?.setAttribute('aria-busy', 'true');
     try {
-      const [devicePayload, mappingPayload] = await Promise.all([
+      const [devicePayload, mappingPayload, accessPayload] = await Promise.all([
         api('/api/admin/biometric/devices'),
         api('/api/admin/biometric/mappings'),
+        api('/api/admin/biometric/access-sync'),
       ]);
       state.devices = devicePayload.devices || [];
       state.mappings = mappingPayload.mappings || [];
+      state.accessSync = accessPayload.accessSync || [];
       renderDevices();
       renderMappingOptions();
       renderMappings();
@@ -236,6 +238,9 @@
     const root = $('biometricDevices');
     root.replaceChildren();
     for (const device of state.devices) {
+      const syncRows = state.accessSync.filter((item) => item.deviceId === device.id);
+      const confirmed = syncRows.filter((item) => item.latestStage === 'device_confirmed').length;
+      const pending = syncRows.filter((item) => ['pending', 'delivered'].includes(item.command?.state)).length;
       const card = document.createElement('article');
       card.className = 'biometric-card';
       card.setAttribute('role', 'listitem');
@@ -253,6 +258,7 @@
         ['Mode', device.connectionMode || 'tcp'],
         ['Comm key', device.commKeyConfigured ? 'configured' : 'not saved'],
         ['Last sync', device.lastSyncAt ? formatTime(device.lastSyncAt) : 'never'],
+        ['Access sync', `${confirmed}/${syncRows.length} confirmed${pending ? `, ${pending} pending` : ''}`],
       ].forEach(([key, value]) => {
         const div = document.createElement('div');
         const dt = document.createElement('dt'); dt.textContent = key;
@@ -270,6 +276,18 @@
       test.addEventListener('click', () => testDevice(device.id, test));
       sync.addEventListener('click', () => syncDevice(device.id, sync));
       actions.append(edit, test, sync);
+      if (device.connectionMode === 'adms' && hasPermission('biometric.manage')) {
+        const refreshAccess = document.createElement('button'); refreshAccess.type = 'button'; refreshAccess.className = 'ghost'; refreshAccess.textContent = 'Refresh access';
+        const reconcileAccess = document.createElement('button'); reconcileAccess.type = 'button'; reconcileAccess.className = 'ghost'; reconcileAccess.textContent = 'Reconcile';
+        refreshAccess.addEventListener('click', () => refreshDeviceAccess(device.id, refreshAccess));
+        reconcileAccess.addEventListener('click', () => reconcileDeviceAccess(device.id, reconcileAccess));
+        actions.append(refreshAccess, reconcileAccess);
+        if (String(device.deviceSerial || '').startsWith('SIM-')) {
+          const simulateAccess = document.createElement('button'); simulateAccess.type = 'button'; simulateAccess.className = 'ghost'; simulateAccess.textContent = 'Simulate access command';
+          simulateAccess.addEventListener('click', () => simulateAccessCommand(device.id, simulateAccess));
+          actions.appendChild(simulateAccess);
+        }
+      }
       if (device.connectionMode === 'mock' && hasPermission('biometric.manage')) {
         for (const [method, label] of [['fingerprint', 'Simulate fingerprint'], ['face', 'Simulate face']]) {
           const simulate = document.createElement('button');
@@ -313,7 +331,10 @@
       const strong = document.createElement('strong');
       strong.textContent = item.person?.displayName || item.personId || 'Person';
       const small = document.createElement('small');
-      small.textContent = `${item.person?.personType || '--'} - ${item.deviceName || 'Device'} - user ${item.deviceUserId}`;
+      const syncState = state.accessSync.find((sync) => sync.deviceId === item.deviceId && sync.deviceUserId === item.deviceUserId);
+      const syncLabel = String(syncState?.latestStage || syncState?.command?.state || 'desired').replaceAll('_', ' ');
+      const accessText = syncState ? ` - access ${syncState.desiredEnabled ? 'enabled' : 'disabled'} / ${syncLabel}` : '';
+      small.textContent = `${item.person?.personType || '--'} - ${item.deviceName || 'Device'} - user ${item.deviceUserId}${accessText}`;
       text.append(strong, small);
       const remove = document.createElement('button');
       remove.type = 'button'; remove.className = 'ghost'; remove.textContent = 'Unlink';
@@ -408,6 +429,36 @@
       flash(error.status === 503 ? 'Sync failed: device offline or Comm Key rejected.' : error.message, 'error');
       await renderDeviceWorkspace();
     } finally { setBusy(button, false); }
+  }
+
+  async function refreshDeviceAccess(deviceId, button) {
+    setBusy(button, true, 'Refreshing...');
+    try {
+      const result = await api(`/api/admin/biometric/devices/${encodeURIComponent(deviceId)}/access-refresh`, { method: 'POST' });
+      flash(`Access refreshed: ${result.changed || 0} changed, ${result.commandsQueued || 0} simulator command(s) queued.`);
+      await renderDeviceWorkspace();
+    } catch (error) { flash(error.message || 'Access refresh failed.', 'error'); }
+    finally { setBusy(button, false); }
+  }
+
+  async function reconcileDeviceAccess(deviceId, button) {
+    setBusy(button, true, 'Reconciling...');
+    try {
+      const result = await api(`/api/admin/biometric/devices/${encodeURIComponent(deviceId)}/access-reconcile`, { method: 'POST' });
+      flash(`Reconcile complete: ${result.commandsQueued || 0} corrective command(s), ${result.unmanagedReported || 0} unmanaged user(s) left untouched.`);
+      await renderDeviceWorkspace();
+    } catch (error) { flash(error.message || 'Access reconciliation failed.', 'error'); }
+    finally { setBusy(button, false); }
+  }
+
+  async function simulateAccessCommand(deviceId, button) {
+    setBusy(button, true, 'Simulating...');
+    try {
+      const result = await api(`/api/admin/biometric/devices/${encodeURIComponent(deviceId)}/access-simulate`, { method: 'POST' });
+      flash(result.processed ? `Simulator applied ${result.action}.` : 'No simulator access command is pending.');
+      await renderDeviceWorkspace();
+    } catch (error) { flash(error.message || 'Simulator command failed.', 'error'); }
+    finally { setBusy(button, false); }
   }
 
   async function simulateScan(deviceId, button, verificationType = 'fingerprint') {
