@@ -1,9 +1,9 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 import os
 import re
@@ -113,6 +113,12 @@ class Settings:
     session_absolute_seconds: int
     admin_require_second_factor: bool
     admin_portal_root_redirect: bool
+    biometric_adms_enabled: bool
+    biometric_adms_host: str
+    biometric_adms_port: int
+    biometric_adms_allowed_ips: tuple[str, ...]
+    biometric_adms_real_outbound_enabled: bool
+    biometric_adms_real_outbound_serials: tuple[str, ...]
 
     @classmethod
     def load(
@@ -178,6 +184,30 @@ class Settings:
             for value in values.get("GRAVITY_ADDITIONAL_ORIGINS", "").split(",")
             if value.strip()
         )
+        biometric_adms_enabled = _boolean(values.get("GRAVITY_BIOMETRIC_ADMS_ENABLED"), False)
+        biometric_adms_host = values.get("GRAVITY_BIOMETRIC_ADMS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        biometric_adms_port = int(values.get("GRAVITY_BIOMETRIC_ADMS_PORT", "8088") or "8088")
+        if not 1 <= biometric_adms_port <= 65535:
+            raise ValueError("GRAVITY_BIOMETRIC_ADMS_PORT must be between 1 and 65535")
+        biometric_adms_allowed_ips = tuple(
+            value.strip() for value in values.get("GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS", "").split(",") if value.strip()
+        )
+        for address in biometric_adms_allowed_ips:
+            ip_address(address)
+        biometric_adms_real_outbound_enabled = _boolean(
+            values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED"), False
+        )
+        biometric_adms_real_outbound_serials = tuple(
+            value.strip() for value in values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS", "").split(",") if value.strip()
+        )
+        for serial in biometric_adms_real_outbound_serials:
+            if not re.fullmatch(r"[A-Za-z0-9._-]{4,64}", serial):
+                raise ValueError("Invalid F09 serial in GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS")
+        if biometric_adms_real_outbound_enabled and not biometric_adms_enabled:
+            raise ValueError("Real F09 outbound requires GRAVITY_BIOMETRIC_ADMS_ENABLED=true")
+        if biometric_adms_real_outbound_enabled and not biometric_adms_real_outbound_serials:
+            raise ValueError("Real F09 outbound requires an explicit serial allowlist")
+
         for origin in additional_origins:
             parsed_origin = urlsplit(origin)
             if (
@@ -249,6 +279,12 @@ class Settings:
             session_absolute_seconds=absolute_seconds,
             admin_require_second_factor=_boolean(values.get("ADMIN_REQUIRE_SECOND_FACTOR"), True),
             admin_portal_root_redirect=_boolean(values.get("ADMIN_PORTAL_ROOT_REDIRECT"), False),
+            biometric_adms_enabled=biometric_adms_enabled,
+            biometric_adms_host=biometric_adms_host,
+            biometric_adms_port=biometric_adms_port,
+            biometric_adms_allowed_ips=biometric_adms_allowed_ips,
+            biometric_adms_real_outbound_enabled=biometric_adms_real_outbound_enabled,
+            biometric_adms_real_outbound_serials=biometric_adms_real_outbound_serials,
         )
 
     @property
@@ -269,6 +305,10 @@ class Settings:
                 raise RuntimeError("SECRET_KEY must contain at least 32 bytes in production")
             if self.trust_proxy and not self.trusted_proxy_cidrs:
                 raise RuntimeError("GRAVITY_TRUST_PROXY requires GRAVITY_TRUSTED_PROXY_CIDRS")
+            if self.biometric_adms_enabled and self.biometric_adms_host != "127.0.0.1" and not self.biometric_adms_allowed_ips:
+                raise RuntimeError("LAN F09 ADMS requires GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS")
+            if self.biometric_adms_real_outbound_enabled and not self.biometric_adms_real_outbound_serials:
+                raise RuntimeError("Real F09 outbound requires an explicit serial allowlist")
 
     @property
     def firebase_client_configured(self) -> bool:

@@ -145,6 +145,19 @@ class OperationsScriptTests(unittest.TestCase):
         self.assertIn('state.get("host") != "127.0.0.1"', audit)
         self.assertIn('inspection="runtime-state"', audit)
         self.assertIn('curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health"', audit)
+        self.assertIn("GRAVITY_BIOMETRIC_ADMS_ENABLED", audit)
+        self.assertIn("GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS", audit)
+        self.assertIn("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED", audit)
+
+    def test_windows_status_reports_adms_runtime_health(self) -> None:
+        status = (ROOT / "scripts" / "status-gravity.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("gravity.state.json", status)
+        self.assertIn("biometricAdmsEnabled", status)
+        self.assertIn("biometricAdmsRealOutboundEnabled", status)
+        self.assertIn("Get-NetTCPConnection", status)
+        self.assertIn("admsListening", status)
+        self.assertIn("$admsRuntimeEnabled -and $admsListening", status)
+        self.assertIn("configuredRealOutboundEnabled", status)
 
     def test_migration_runbook_uses_valid_windows_script_paths(self) -> None:
         runbook = (ROOT / "docs" / "TERMUX_MIGRATION_RUNBOOK.md").read_text(

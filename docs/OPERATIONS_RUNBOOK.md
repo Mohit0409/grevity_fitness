@@ -317,6 +317,10 @@ The shell launcher resolves the same `.env` `APP_BASE_URL` as the Python server 
 
 For a manual Linux host, the portable shell launchers remain appropriate. For Android/Termux production, use the `runit` services, boot recovery, off-device backup, migration importer, network audit, burn-in, and rollback procedure in `docs/TERMUX_MIGRATION_RUNBOOK.md`. Do not run the manual background launcher and the `runit` service at the same time.
 
+## F09 ADMS migration
+
+The F09/EasyGymFit replacement has a separate fail-closed maintenance procedure in `docs/F09_ADMS_CUTOVER_RUNBOOK.md`. The Gravity Admin HTTP server stays loopback-only. The F09 ADMS listener is disabled by default, and real outbound commands require both an explicit enable flag and exact device-serial allowlist. Never perform the F09 server-destination change while normal member access depends on the current EasyGymFit path.
+
 ## Application rollback
 
 - Create and verify a database backup before changing application code.

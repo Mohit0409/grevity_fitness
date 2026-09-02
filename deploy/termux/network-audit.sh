@@ -42,5 +42,21 @@ PY
 fi
 curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" | grep -Fq '"service":"Gravity Fitness"'
 echo "networkBoundary=loopback-only port=$PORT inspection=$inspection"
+ADMS_ENABLED="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_BIOMETRIC_ADMS_ENABLED)"
+case "${ADMS_ENABLED,,}" in
+  1|true|yes|on)
+    ADMS_HOST="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_BIOMETRIC_ADMS_HOST)"
+    ADMS_HOST="${ADMS_HOST:-127.0.0.1}"
+    ADMS_PORT="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_BIOMETRIC_ADMS_PORT)"
+    ADMS_PORT="${ADMS_PORT:-8088}"
+    ADMS_ALLOWED="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS)"
+    [ "$ADMS_HOST" = '127.0.0.1' ] || [ -n "$ADMS_ALLOWED" ] || { echo 'LAN F09 ADMS has no source-IP allowlist.' >&2; exit 1; }
+    printf '%s
+' "$listeners" | grep -E ":$ADMS_PORT([[:space:]]|$)" >/dev/null || { echo "F09 ADMS listener missing on port $ADMS_PORT." >&2; exit 1; }
+    REAL_OUTBOUND="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED)"
+    echo "biometricAdms=enabled host=$ADMS_HOST port=$ADMS_PORT realOutbound=${REAL_OUTBOUND:-false}"
+    ;;
+  *) echo 'biometricAdms=disabled realOutbound=false' ;;
+esac
 sv status gravity gravity-health || true
 if [ -f "$HOME/.config/gravity/enable-tunnel" ]; then sv status gravity-tunnel || true; fi

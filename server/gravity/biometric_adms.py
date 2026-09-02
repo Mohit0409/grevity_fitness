@@ -14,12 +14,13 @@ class AdmsRequest:
     path: str
     query: dict[str, str]
     body: str = ""
+    remote_ip: str = ""
 
 
-def parse_adms_request(method: str, target: str, body: str = "") -> AdmsRequest:
+def parse_adms_request(method: str, target: str, body: str = "", remote_ip: str = "") -> AdmsRequest:
     parts = urlsplit(target)
     query = {key: values[-1] for key, values in parse_qs(parts.query).items() if values}
-    return AdmsRequest(method.upper(), parts.path, query, body)
+    return AdmsRequest(method.upper(), parts.path, query, body, remote_ip)
 
 
 def _timestamp(value: str) -> datetime:
@@ -97,6 +98,9 @@ class GravityBiometricAdmsBridge:
             connection.commit()
 
     def handle(self, request: AdmsRequest) -> tuple[int, str]:
+        allowed_ips = tuple(self.service.settings.biometric_adms_allowed_ips)
+        if allowed_ips and request.remote_ip not in allowed_ips:
+            return 403, "source not authorized"
         serial = str(request.query.get("SN") or "").strip()
         if not serial:
             return 400, "missing SN"
@@ -109,14 +113,13 @@ class GravityBiometricAdmsBridge:
             return 200, "GET OPTION FROM: " + serial
 
         if request.path == "/iclock/getrequest" and request.method == "GET":
-            # Hard safety gate: only SIM-* devices receive outbound commands.
-            if not str(device["device_serial"] or "").strip().startswith("SIM-"):
+            if not self.service.access_sync.outbound_device_allowed(device):
                 return 200, "OK"
             commands = self.service.access_sync.poll_wire_commands(device["id"])
             return 200, "\n".join(commands) if commands else "OK"
 
         if request.path == "/iclock/devicecmd" and request.method == "POST":
-            if not str(device["device_serial"] or "").strip().startswith("SIM-"):
+            if not self.service.access_sync.outbound_device_allowed(device):
                 return 200, "OK"
             try:
                 self.service.access_sync.acknowledge_wire_commands(device["id"], request.body)
@@ -166,7 +169,8 @@ def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequest
                 return
             raw = self.rfile.read(length) if length else b""
             request = parse_adms_request(
-                self.command, self.path, raw.decode("utf-8", errors="replace")
+                self.command, self.path, raw.decode("utf-8", errors="replace"),
+                remote_ip=str(self.client_address[0]),
             )
             status, body = bridge.handle(request)
             self._reply(status, body)
@@ -180,6 +184,11 @@ def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequest
     return Handler
 
 
+class GravityAdmsHttpServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def create_adms_server(
     bridge: GravityBiometricAdmsBridge,
     *,
@@ -189,4 +198,4 @@ def create_adms_server(
     """Create an ADMS listener. Defaults are loopback-only for safe development."""
     if not 0 <= int(port) <= 65535:
         raise ValueError("ADMS port must be between 0 and 65535")
-    return ThreadingHTTPServer((host, int(port)), _handler_factory(bridge))
+    return GravityAdmsHttpServer((host, int(port)), _handler_factory(bridge))

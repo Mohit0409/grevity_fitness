@@ -27,11 +27,12 @@ class AccessReconcileSummary:
 
 
 class BiometricAccessSyncService:
-    """Desired F09 access state with simulator-only command execution."""
+    """Desired F09 access state with fail-closed outbound execution."""
 
-    def __init__(self, database, admin_service, *, clock=time.time) -> None:
+    def __init__(self, database, admin_service, settings=None, *, clock=time.time) -> None:
         self.database = database
         self.admin_service = admin_service
+        self.settings = settings
         self.clock = clock
 
     def _now(self) -> int:
@@ -98,6 +99,17 @@ class BiometricAccessSyncService:
     def _simulator_device(device) -> bool:
         serial = str(device["device_serial"] or "")
         return device["connection_mode"] == "adms" and serial.startswith("SIM-")
+
+    def outbound_device_allowed(self, device) -> bool:
+        if self._simulator_device(device):
+            return True
+        serial = str(device["device_serial"] or "").strip()
+        if device["connection_mode"] != "adms" or not serial or self.settings is None:
+            return False
+        return bool(
+            self.settings.biometric_adms_real_outbound_enabled
+            and serial in self.settings.biometric_adms_real_outbound_serials
+        )
     def _open_command(self, connection, device_id: str, device_user_id: str, action: str, payload_json: str):
         return connection.execute(
             "SELECT id FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
@@ -106,7 +118,7 @@ class BiometricAccessSyncService:
         ).fetchone()
 
     def _queue(self, connection, device, desired: Mapping[str, object]) -> str | None:
-        if not self._simulator_device(device):
+        if not self.outbound_device_allowed(device):
             return None
         action = "upsert_user" if desired["enabled"] else "disable_user"
         payload = {
@@ -331,7 +343,7 @@ class BiometricAccessSyncService:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             device = self._device(connection, device_id)
-            if not self._simulator_device(device):
+            if not self.outbound_device_allowed(device):
                 connection.commit()
                 return []
             command = connection.execute(
@@ -380,8 +392,8 @@ class BiometricAccessSyncService:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             device = self._device(connection, device_id)
-            if not self._simulator_device(device):
-                raise ValueError("F09 outbound acknowledgement is simulator-only")
+            if not self.outbound_device_allowed(device):
+                raise ValueError("F09 outbound acknowledgement is disabled for this device")
             command = connection.execute(
                 "SELECT rowid AS protocol_id,* FROM biometric_access_commands "
                 "WHERE device_id=? AND state='delivered' ORDER BY delivered_at,rowid LIMIT 1",

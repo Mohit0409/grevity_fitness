@@ -1,0 +1,57 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from server.gravity.config import Settings
+
+ROOT = Path(__file__).resolve().parents[2]
+SECRET = "x" * 40
+
+
+class BiometricAdmsConfigTests(unittest.TestCase):
+    def test_adms_and_real_outbound_are_disabled_by_default(self) -> None:
+        settings = Settings.load(root_dir=ROOT, environ={"SECRET_KEY": SECRET})
+        self.assertFalse(settings.biometric_adms_enabled)
+        self.assertEqual(settings.biometric_adms_host, "127.0.0.1")
+        self.assertEqual(settings.biometric_adms_port, 8088)
+        self.assertEqual(settings.biometric_adms_allowed_ips, ())
+        self.assertFalse(settings.biometric_adms_real_outbound_enabled)
+        self.assertEqual(settings.biometric_adms_real_outbound_serials, ())
+
+    def test_real_outbound_requires_listener_and_exact_serial_allowlist(self) -> None:
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={
+                "SECRET_KEY": SECRET,
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254",
+            })
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={
+                "SECRET_KEY": SECRET,
+                "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED": "true",
+            })
+
+    def test_production_lan_listener_requires_source_ip_allowlist(self) -> None:
+        with TemporaryDirectory() as temporary:
+            base = {
+                "GRAVITY_ENV": "production",
+                "APP_BASE_URL": "https://gravity.example.com",
+                "SECRET_KEY": SECRET,
+                "GRAVITY_DATA_DIR": str(Path(temporary) / "data"),
+                "GRAVITY_LOG_DIR": str(Path(temporary) / "logs"),
+                "GRAVITY_BACKUP_DIR": str(Path(temporary) / "backups"),
+                "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_HOST": "0.0.0.0",
+            }
+            settings = Settings.load(root_dir=ROOT, environ=base)
+            with self.assertRaises(RuntimeError):
+                settings.ensure_directories()
+
+            allowed = dict(base)
+            allowed["GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS"] = "192.168.1.201"
+            Settings.load(root_dir=ROOT, environ=allowed).ensure_directories()
+
+
+if __name__ == "__main__":
+    unittest.main()

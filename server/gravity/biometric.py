@@ -448,7 +448,7 @@ class BiometricService:
         self.adapters.setdefault("mock", MockBiometricAdapter())
         self.adapters.setdefault("adms", PassiveAdmsAdapter())
         self.adapters.setdefault("tcp", ZKTecoF09Adapter())
-        self.access_sync = BiometricAccessSyncService(database, admin_service, clock=clock)
+        self.access_sync = BiometricAccessSyncService(database, admin_service, settings, clock=clock)
 
     def _now(self) -> int:
         return int(self.clock())

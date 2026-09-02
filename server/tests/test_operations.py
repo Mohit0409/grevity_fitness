@@ -55,7 +55,7 @@ class OperationsTests(unittest.TestCase):
         self.assertTrue(backup["verified"])
         verified = self.manager.verify_backup(archive)
         self.assertTrue(verified["valid"])
-        self.assertEqual(verified["migrations"], 13)
+        self.assertEqual(verified["migrations"], 16)
         drill = self.manager.recovery_drill(archive)
         self.assertTrue(drill["drillPassed"])
         self.assertEqual(drill["customerRows"], 1)

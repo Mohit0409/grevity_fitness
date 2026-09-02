@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from server.gravity.config import Settings
-from server.gravity.runtime import RuntimeLease, RuntimeLeaseError, runtime_dir
+from server.gravity.runtime import RuntimeLease, RuntimeLeaseError, _pid_is_running, runtime_dir
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +72,13 @@ class RuntimeLeaseTests(unittest.TestCase):
             with lease:
                 self.assertEqual(int(lease.pid_file.read_text()), os.getpid())
             running.assert_not_called()
+
+    def test_pid_probe_system_error_fails_closed_without_crashing(self) -> None:
+        with (
+            mock.patch("server.gravity.runtime.os.kill", side_effect=SystemError("unsupported zero signal")),
+            mock.patch("server.gravity.runtime.os.name", "posix"),
+        ):
+            self.assertFalse(_pid_is_running(999999999))
 
     def test_custom_runtime_directory_is_resolved_from_project(self) -> None:
         with mock.patch.dict(os.environ, {"GRAVITY_RUNTIME_DIR": "runtime-state"}):

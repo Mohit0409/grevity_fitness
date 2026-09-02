@@ -39,8 +39,8 @@ def _parser() -> argparse.ArgumentParser:
         "--enable-biometric-adms", action="store_true",
         help="Start the separate F09 ADMS/PUSH listener (disabled by default)",
     )
-    parser.add_argument("--biometric-adms-host", default="127.0.0.1")
-    parser.add_argument("--biometric-adms-port", type=int, default=0)
+    parser.add_argument("--biometric-adms-host")
+    parser.add_argument("--biometric-adms-port", type=int)
     parser.add_argument("--check-db", action="store_true", help="Apply migrations and check SQLite integrity")
     parser.add_argument("--root", type=Path, help="Repository root (primarily for tests/operations)")
     parser.add_argument("--bootstrap-owner", metavar="USERNAME", help="Create the first owner securely")
@@ -175,13 +175,12 @@ def main() -> int:
     server = create_server(settings)
     adms_server = None
     adms_thread = None
-    if args.enable_biometric_adms:
-        bridge = GravityBiometricAdmsBridge(server.biometric_service)
-        adms_server = create_adms_server(
-            bridge, host=args.biometric_adms_host, port=args.biometric_adms_port
-        )
-        adms_thread = Thread(target=adms_server.serve_forever, name="gravity-adms", daemon=True)
-        adms_thread.start()
+    adms_enabled = bool(args.enable_biometric_adms or settings.biometric_adms_enabled)
+    adms_host = args.biometric_adms_host or settings.biometric_adms_host
+    adms_port = settings.biometric_adms_port if args.biometric_adms_port is None else args.biometric_adms_port
+    if adms_enabled and settings.production and adms_host != "127.0.0.1" and not settings.biometric_adms_allowed_ips:
+        print("Gravity F09 ADMS startup blocked: LAN binding requires an explicit source-IP allowlist.")
+        return 2
 
     logger = logging.getLogger("gravity.server")
     def stop_server(_signum: int, _frame: object) -> None:
@@ -190,21 +189,41 @@ def main() -> int:
         if adms_server is not None:
             Thread(target=adms_server.shutdown, daemon=True).start()
 
+    def serve_adms() -> None:
+        try:
+            if adms_server is not None:
+                adms_server.serve_forever(poll_interval=0.25)
+        except Exception:
+            logger.exception("biometric_adms_listener_failed")
+            Thread(target=server.shutdown, daemon=True).start()
+
     for signal_name in ("SIGINT", "SIGTERM"):
         if hasattr(signal, signal_name):
             signal.signal(getattr(signal, signal_name), stop_server)
 
     host, port = server.server_address[:2]
     logger.info("server_started", extra={"event_data": {"host": host, "port": port}})
-    print(f"Gravity Fitness listening on http://{host}:{port}")
-    if adms_server is not None:
-        adms_host, adms_port = adms_server.server_address[:2]
-        print(f"Gravity F09 ADMS listening on http://{adms_host}:{adms_port}")
     try:
         with RuntimeLease(settings):
+            if adms_enabled:
+                bridge = GravityBiometricAdmsBridge(server.biometric_service)
+                adms_server = create_adms_server(bridge, host=adms_host, port=adms_port)
+                adms_thread = Thread(target=serve_adms, name="gravity-adms", daemon=True)
+                adms_thread.start()
+                if not adms_thread.is_alive():
+                    raise RuntimeError("Gravity F09 ADMS listener failed to start")
+            print(f"Gravity Fitness listening on http://{host}:{port}")
+            if adms_server is not None:
+                bound_host, bound_port = adms_server.server_address[:2]
+                print(f"Gravity F09 ADMS listening on http://{bound_host}:{bound_port}")
+                print("Gravity F09 real outbound: " + ("ARMED" if settings.biometric_adms_real_outbound_enabled else "disabled"))
             server.serve_forever(poll_interval=0.25)
     except RuntimeLeaseError as error:
         logger.error("runtime_lease_failed", extra={"event_data": {"error": str(error)}})
+        print(f"Gravity startup failed: {error}")
+        return 2
+    except (OSError, RuntimeError) as error:
+        logger.error("server_startup_failed", extra={"event_data": {"error": str(error)}})
         print(f"Gravity startup failed: {error}")
         return 2
     finally:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -121,6 +122,23 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         self.assertEqual(face.verification_type, "face")
         self.assertEqual(finger.device_event_id, "91364")
         self.assertIsNone(system)
+
+    def test_lan_source_ip_allowlist_is_enforced(self) -> None:
+        protected_settings = replace(
+            self.settings,
+            biometric_adms_enabled=True,
+            biometric_adms_allowed_ips=("192.168.1.201",),
+        )
+        protected = BiometricService(self.database, protected_settings, self.admin, clock=self.clock)
+        bridge = GravityBiometricAdmsBridge(protected)
+        denied = bridge.handle(parse_adms_request(
+            "GET", "/iclock/cdata?SN=SIM-F09-ADMS&options=all", remote_ip="192.168.1.202"
+        ))
+        allowed = bridge.handle(parse_adms_request(
+            "GET", "/iclock/cdata?SN=SIM-F09-ADMS&options=all", remote_ip="192.168.1.201"
+        ))
+        self.assertEqual(denied, (403, "source not authorized"))
+        self.assertEqual(allowed, (200, "GET OPTION FROM: SIM-F09-ADMS"))
 
     def test_unknown_device_is_rejected(self) -> None:
         status, body = self.bridge.handle(
@@ -281,6 +299,33 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual((state["state"], int(state["attempts"])), ("pending", 0))
 
+
+    def test_real_outbound_requires_explicit_exact_serial_arm(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Armed Test F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "3", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        armed_settings = replace(
+            self.settings,
+            biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        bridge = GravityBiometricAdmsBridge(armed)
+        member = self._member()
+        armed.create_mapping(
+            {"deviceId": real["id"], "deviceUserId": "299", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual(status, 200)
+        commands = body.splitlines()
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all(command.startswith("C:") for command in commands))
 
     def test_failed_wire_ack_retries_only_failed_part(self) -> None:
         member = self._member()

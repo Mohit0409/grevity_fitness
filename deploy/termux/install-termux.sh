@@ -61,6 +61,27 @@ if urlparse(os.environ.get("APP_BASE_URL", "")).scheme != "https":
     raise SystemExit("APP_BASE_URL must be the stable HTTPS production URL")
 if len(os.environ.get("SECRET_KEY", "")) < 32:
     raise SystemExit("SECRET_KEY must contain at least 32 characters")
+def flag(name):
+    return os.environ.get(name, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+adms_enabled = flag("GRAVITY_BIOMETRIC_ADMS_ENABLED")
+adms_host = os.environ.get("GRAVITY_BIOMETRIC_ADMS_HOST", "127.0.0.1").strip() or "127.0.0.1"
+adms_port = int(os.environ.get("GRAVITY_BIOMETRIC_ADMS_PORT", "8088") or "8088")
+allowed_ips = [value.strip() for value in os.environ.get("GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS", "").split(",") if value.strip()]
+if adms_enabled and not 1 <= adms_port <= 65535:
+    raise SystemExit("GRAVITY_BIOMETRIC_ADMS_PORT must be between 1 and 65535")
+if adms_enabled and adms_host != "127.0.0.1" and not allowed_ips:
+    raise SystemExit("LAN F09 ADMS requires GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS")
+if allowed_ips:
+    from ipaddress import ip_address
+    for value in allowed_ips:
+        ip_address(value)
+real_outbound = flag("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED")
+serials = [value.strip() for value in os.environ.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS", "").split(",") if value.strip()]
+if real_outbound and not adms_enabled:
+    raise SystemExit("Real F09 outbound requires GRAVITY_BIOMETRIC_ADMS_ENABLED=true")
+if real_outbound and not serials:
+    raise SystemExit("Real F09 outbound requires an explicit serial allowlist")
 '
 PYTHON="$(python3 "$REPO/scripts/gravity-env.py" --config "$CONFIG" --print GRAVITY_PYTHON)"
 PYTHON="${PYTHON:-$REPO/.venv/bin/python}"

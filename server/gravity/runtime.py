@@ -41,7 +41,7 @@ def _pid_is_running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, SystemError):
         # Windows does not implement os.kill(pid, 0) consistently for every
         # process type. A failed probe must not make a live restore less safe.
         if os.name == "nt":
@@ -103,6 +103,10 @@ class RuntimeLease:
             "module": "server.gravity",
             "host": self.settings.host,
             "port": self.settings.port,
+            "biometricAdmsEnabled": self.settings.biometric_adms_enabled,
+            "biometricAdmsHost": self.settings.biometric_adms_host,
+            "biometricAdmsPort": self.settings.biometric_adms_port,
+            "biometricAdmsRealOutboundEnabled": self.settings.biometric_adms_real_outbound_enabled,
             "startedAt": datetime.now(timezone.utc).isoformat(),
         }
         temporary_pid = self.pid_file.with_suffix(".pid.tmp")

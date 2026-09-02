@@ -1,5 +1,7 @@
 # Tablet F09 approval-gated integration
 
+> Legacy one-shot TCP read-only probe path. It is not the production EasyGymFit replacement path. For the ADMS/PUSH migration and rollback procedure use `docs/F09_ADMS_CUTOVER_RUNBOOK.md`. Do not run the legacy configure step while the live gym workflow depends on EasyGymFit.
+
 This runbook is for the Gravity Admin production tablet. Joining the gym Wi-Fi must never configure or contact the fingerprint machine by itself.
 
 ## Safety contract
