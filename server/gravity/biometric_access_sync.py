@@ -384,7 +384,7 @@ class BiometricAccessSyncService:
             return missing
 
     def acknowledge_wire_commands(self, device_id: str, body: str) -> dict[str, object]:
-        """Accept real-shaped acknowledgements only for simulator devices."""
+        """Accept acknowledgements only for devices explicitly allowed to receive outbound commands."""
         lines = [line.strip() for line in str(body).splitlines() if line.strip()]
         if not lines:
             raise ValueError("F09 acknowledgement body is empty")
@@ -436,24 +436,25 @@ class BiometricAccessSyncService:
                     connection, device_id, "acknowledged", device_user_id=command["device_user_id"],
                     command_id=command["id"], detail={"wireIds": sorted(acked_ids), "returnCode": 0},
                 )
-                enabled = bool(payload.get("enabled"))
-                connection.execute(
-                    "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
-                    "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
-                    "display_name=excluded.display_name,enabled=excluded.enabled,synced_at=excluded.synced_at,raw_payload_json=excluded.raw_payload_json",
-                    (uuid4().hex, device_id, command["device_user_id"], payload.get("name"), None,
-                     1 if enabled else 0, now, self._payload_json({"source": "simulated-adms-wire"})),
-                )
-                desired = connection.execute(
-                    "SELECT person_id FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
-                    (device_id, command["device_user_id"]),
-                ).fetchone()
-                self._audit(
-                    connection, device_id, "device_confirmed",
-                    person_id=str(desired["person_id"]) if desired else None,
-                    device_user_id=command["device_user_id"], command_id=command["id"],
-                    detail={"enabled": enabled, "simulatorOnly": True},
-                )
+                if self._simulator_device(device):
+                    enabled = bool(payload.get("enabled"))
+                    connection.execute(
+                        "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
+                        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
+                        "display_name=excluded.display_name,enabled=excluded.enabled,synced_at=excluded.synced_at,raw_payload_json=excluded.raw_payload_json",
+                        (uuid4().hex, device_id, command["device_user_id"], payload.get("name"), None,
+                         1 if enabled else 0, now, self._payload_json({"source": "simulated-adms-wire"})),
+                    )
+                    desired = connection.execute(
+                        "SELECT person_id FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
+                        (device_id, command["device_user_id"]),
+                    ).fetchone()
+                    self._audit(
+                        connection, device_id, "device_confirmed",
+                        person_id=str(desired["person_id"]) if desired else None,
+                        device_user_id=command["device_user_id"], command_id=command["id"],
+                        detail={"enabled": enabled, "simulatorOnly": True},
+                    )
             connection.commit()
         return {
             "state": "acked" if complete else "delivered",

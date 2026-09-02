@@ -326,6 +326,22 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         commands = body.splitlines()
         self.assertEqual(len(commands), 2)
         self.assertTrue(all(command.startswith("C:") for command in commands))
+        for command in commands:
+            command_id = int(command.split(":", 2)[1])
+            ack_status, _ = bridge.handle(parse_adms_request(
+                "POST", "/iclock/devicecmd?SN=NYU7251400254",
+                f"ID={command_id}&Return=0&CMD=DATA UPDATE",
+            ))
+            self.assertEqual(ack_status, 200)
+        access = armed.access_sync_status(device_id=real["id"])[0]
+        self.assertEqual(access["command"]["state"], "acked")
+        self.assertEqual(access["latestStage"], "acknowledged")
+        with self.database.session() as connection:
+            reported = connection.execute(
+                "SELECT 1 FROM biometric_device_users WHERE device_id=? AND device_user_id='299'",
+                (real["id"],),
+            ).fetchone()
+        self.assertIsNone(reported)
 
     def test_failed_wire_ack_retries_only_failed_part(self) -> None:
         member = self._member()

@@ -75,10 +75,11 @@ Restart Gravity, verify the displayed state says real outbound is ARMED, and per
 
 Pass conditions for Stage 2:
 
-- command state moves `pending -> delivered -> acknowledged -> device_confirmed`;
-- F09 returns `Return=0` for every delivered wire command;
-- the member can enter when authorized;
+- command state moves `pending -> delivered -> acknowledged` and F09 returns `Return=0` for every delivered wire command;
+- an acknowledgement is not treated as physical confirmation for a real F09;
+- the selected member is then physically tested and can enter when authorized;
 - disabling access removes only `userauthorize` and leaves the enrolled user/biometrics intact;
+- the same member is physically checked after disable and the expected access restriction is observed;
 - no unrelated F09 user changes occur.
 
 ## Immediate rollback

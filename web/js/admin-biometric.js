@@ -435,7 +435,7 @@
     setBusy(button, true, 'Refreshing...');
     try {
       const result = await api(`/api/admin/biometric/devices/${encodeURIComponent(deviceId)}/access-refresh`, { method: 'POST' });
-      flash(`Access refreshed: ${result.changed || 0} changed, ${result.commandsQueued || 0} simulator command(s) queued.`);
+      flash(`Access refreshed: ${result.changed || 0} changed, ${result.commandsQueued || 0} access command(s) queued.`);
       await renderDeviceWorkspace();
     } catch (error) { flash(error.message || 'Access refresh failed.', 'error'); }
     finally { setBusy(button, false); }
