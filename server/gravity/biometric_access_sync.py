@@ -1,10 +1,14 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from dataclasses import dataclass
 from json import dumps, loads
 from typing import Mapping
 from uuid import uuid4
 import time
+
+from .zkteco_adms_wire import (
+    encode_user_authorize_delete, encode_user_authorize_update, encode_user_update,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,14 +73,16 @@ class BiometricAccessSyncService:
         if person is None:
             raise LookupError("Mapped person not found")
         enabled = person["status"] == "active"
+        valid_from = None
         valid_until = None
         if person["person_type"] == "member":
             membership = connection.execute(
-                "SELECT ends_at FROM memberships WHERE customer_id=? AND status='active' "
+                "SELECT starts_at,ends_at FROM memberships WHERE customer_id=? AND status='active' "
                 "AND starts_at<=? AND ends_at>? ORDER BY ends_at DESC LIMIT 1",
                 (person["id"], self._now(), self._now()),
             ).fetchone()
             enabled = enabled and membership is not None
+            valid_from = int(membership["starts_at"]) if membership is not None else None
             valid_until = int(membership["ends_at"]) if membership is not None else None
         return {
             "device_id": mapping["device_id"],
@@ -84,6 +90,7 @@ class BiometricAccessSyncService:
             "device_user_id": mapping["device_user_id"],
             "display_name": person["display_name"],
             "enabled": bool(enabled),
+            "valid_from": valid_from,
             "valid_until": valid_until,
         }
 
@@ -106,6 +113,7 @@ class BiometricAccessSyncService:
             "pin": desired["device_user_id"],
             "name": desired["display_name"],
             "enabled": bool(desired["enabled"]),
+            "valid_from": desired.get("valid_from"),
             "valid_until": desired["valid_until"],
         }
         payload_json = self._payload_json(payload)
@@ -126,7 +134,7 @@ class BiometricAccessSyncService:
         return command_id
     def _upsert_desired(self, connection, device, desired: Mapping[str, object]) -> tuple[bool, bool]:
         previous = connection.execute(
-            "SELECT display_name,enabled,valid_until,person_id FROM biometric_access_desired "
+            "SELECT display_name,enabled,valid_from,valid_until,person_id FROM biometric_access_desired "
             "WHERE device_id=? AND device_user_id=?",
             (device["id"], desired["device_user_id"]),
         ).fetchone()
@@ -134,16 +142,17 @@ class BiometricAccessSyncService:
             previous is None
             or previous["display_name"] != desired["display_name"]
             or bool(previous["enabled"]) != bool(desired["enabled"])
+            or previous["valid_from"] != desired.get("valid_from")
             or previous["valid_until"] != desired["valid_until"]
             or previous["person_id"] != desired["person_id"]
         )
         connection.execute(
-            "INSERT INTO biometric_access_desired(device_id,person_id,device_user_id,display_name,enabled,valid_until,updated_at) "
-            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
+            "INSERT INTO biometric_access_desired(device_id,person_id,device_user_id,display_name,enabled,valid_from,valid_until,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(device_id,device_user_id) DO UPDATE SET "
             "person_id=excluded.person_id,display_name=excluded.display_name,enabled=excluded.enabled,"
-            "valid_until=excluded.valid_until,updated_at=excluded.updated_at",
+            "valid_from=excluded.valid_from,valid_until=excluded.valid_until,updated_at=excluded.updated_at",
             (device["id"], desired["person_id"], desired["device_user_id"], desired["display_name"],
-             1 if desired["enabled"] else 0, desired["valid_until"], self._now()),
+             1 if desired["enabled"] else 0, desired.get("valid_from"), desired["valid_until"], self._now()),
         )
         queued = bool(self._queue(connection, device, desired)) if changed else False
         return changed, queued
@@ -206,6 +215,7 @@ class BiometricAccessSyncService:
                 "device_user_id": device_user_id,
                 "display_name": display_name or device_user_id,
                 "enabled": False,
+                "valid_from": None,
                 "valid_until": None,
             }
             did_change, did_queue = self._upsert_desired(connection, device, desired)
@@ -268,6 +278,7 @@ class BiometricAccessSyncService:
                     "device_user_id": desired["device_user_id"],
                     "display_name": desired["display_name"],
                     "enabled": bool(desired["enabled"]),
+                    "valid_from": desired["valid_from"],
                     "valid_until": desired["valid_until"],
                 }
                 before = connection.total_changes
@@ -293,6 +304,18 @@ class BiometricAccessSyncService:
             connection.commit()
         return AccessReconcileSummary(checked, queued, open_commands, unmanaged)
 
+    @staticmethod
+    def _wire_preview(command, payload: Mapping[str, object]) -> list[str]:
+        base = int(command["protocol_id"]) * 10
+        pin = payload.get("pin")
+        if command["action"] == "upsert_user":
+            return [
+                encode_user_update(base + 1, pin=pin, name=payload.get("name"),
+                                   valid_from=payload.get("valid_from"), valid_until=payload.get("valid_until")),
+                encode_user_authorize_update(base + 2, pin=pin),
+            ]
+        return [encode_user_authorize_delete(base + 1, pin=pin)]
+
     def simulate_next(self, device_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -300,7 +323,7 @@ class BiometricAccessSyncService:
             if not self._simulator_device(device):
                 raise ValueError("Access command execution is simulator-only")
             command = connection.execute(
-                "SELECT * FROM biometric_access_commands WHERE device_id=? AND state='pending' "
+                "SELECT rowid AS protocol_id,* FROM biometric_access_commands WHERE device_id=? AND state='pending' "
                 "ORDER BY rowid LIMIT 1", (device_id,),
             ).fetchone()
             if command is None:
@@ -314,6 +337,7 @@ class BiometricAccessSyncService:
             self._audit(connection, device_id, "sent", device_user_id=command["device_user_id"],
                         command_id=command["id"], detail={"attempt": int(command["attempts"]) + 1})
             payload = loads(command["payload_json"])
+            wire_commands = self._wire_preview(command, payload)
             enabled = bool(payload.get("enabled"))
             connection.execute(
                 "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
@@ -343,7 +367,7 @@ class BiometricAccessSyncService:
             connection.commit()
         reconciliation = self.reconcile_device(device_id, actor_admin_user_id=actor_admin_user_id)
         return {"processed": True, "commandId": command["id"], "action": command["action"],
-                "state": "acked", "reconciliation": reconciliation}
+                "state": "acked", "wireCommands": wire_commands, "reconciliation": reconciliation}
     def recover_commands(
         self,
         *,
@@ -415,6 +439,7 @@ class BiometricAccessSyncService:
                     "deviceSerial": row["device_serial"], "deviceUserId": row["device_user_id"],
                     "personId": row["person_id"], "personName": row["person_name"],
                     "personType": row["person_type"], "desiredEnabled": bool(row["enabled"]),
+                    "validFrom": int(row["valid_from"]) if row["valid_from"] is not None else None,
                     "validUntil": int(row["valid_until"]) if row["valid_until"] is not None else None,
                     "latestStage": stage, "simulatorOnly": str(row["device_serial"] or "").startswith("SIM-"),
                     "command": dict(command) if command is not None else None,

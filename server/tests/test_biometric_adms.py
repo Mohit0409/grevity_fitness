@@ -14,6 +14,7 @@ from server.gravity.biometric_adms import (
     GravityBiometricAdmsBridge,
     create_adms_server,
     parse_adms_request,
+    parse_attlog_record,
 )
 from server.gravity.config import Settings
 from server.gravity.database import Database
@@ -105,6 +106,21 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
         )
         self.assertEqual((status, body), (200, "OK"))
+
+    def test_observed_f09_key_value_records_map_fingerprint_and_face(self) -> None:
+        finger = parse_attlog_record(
+            "time=2026-09-02 17:30:55\tpin=13\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=1\tindex=91364"
+        )
+        face = parse_attlog_record(
+            "time=2026-09-02 17:26:29\tpin=655\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=15\tindex=91360"
+        )
+        system = parse_attlog_record(
+            "time=2026-09-02 17:30:53\tpin=0\teventaddr=1\tevent=202\tinoutstatus=2\tverifytype=200\tindex=91362"
+        )
+        self.assertEqual(finger.verification_type, "fingerprint")
+        self.assertEqual(face.verification_type, "face")
+        self.assertEqual(finger.device_event_id, "91364")
+        self.assertIsNone(system)
 
     def test_unknown_device_is_rejected(self) -> None:
         status, body = self.bridge.handle(

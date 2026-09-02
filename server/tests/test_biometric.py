@@ -110,14 +110,14 @@ class BiometricServiceTests(unittest.TestCase):
         )["customer"]
 
     def test_migration_creates_biometric_tables_and_secrets_are_encrypted(self) -> None:
-        self.assertEqual(self.database.health(), {"database": "ok", "migrations": "14"})
+        self.assertEqual(self.database.health(), {"database": "ok", "migrations": "15"})
         device = self.create_device()
         self.assertTrue(device["commKeyConfigured"])
         self.assertNotIn("commKey", device)
         with self.database.session() as connection:
             self.assertEqual(
                 connection.execute("SELECT value FROM app_metadata WHERE key='schema_stage'").fetchone()[0],
-                "biometric_access_sync_v1",
+                "biometric_adms_wire_v1",
             )
             encrypted = connection.execute(
                 "SELECT comm_key_encrypted FROM biometric_devices WHERE id=?", (device["id"],)

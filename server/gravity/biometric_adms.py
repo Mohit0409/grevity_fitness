@@ -26,11 +26,32 @@ def _timestamp(value: str) -> datetime:
     return datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
 
 
-def parse_attlog_record(line: str) -> BiometricScanEvent:
+def parse_attlog_record(line: str) -> BiometricScanEvent | None:
     fields = line.strip().split("\t")
-    if len(fields) < 4:
-        raise ValueError("ATTLOG record requires PIN, time, status and verify mode")
-    pin, event_time, status, verify = fields[:4]
+    if fields and "=" in fields[0]:
+        values = {}
+        for field in fields:
+            key, sep, value = field.partition("=")
+            if sep:
+                values[key.strip().casefold()] = value.strip()
+        pin = values.get("pin", "")
+        event_time = values.get("time", "")
+        verify = values.get("verifytype", "")
+        status = values.get("inoutstatus") or values.get("event") or ""
+        event_id = values.get("index") or None
+        raw = {
+            "verifyCode": verify,
+            "eventNo": values.get("event"),
+            "eventAddr": values.get("eventaddr"),
+            "inoutStatus": values.get("inoutstatus"),
+            "index": values.get("index"),
+        }
+    else:
+        if len(fields) < 4:
+            raise ValueError("ATTLOG record requires PIN, time, status and verify mode")
+        pin, event_time, status, verify = fields[:4]
+        event_id = None
+        raw = {"verifyCode": verify}
     pin = pin.strip()
     if not pin:
         raise ValueError("ATTLOG PIN is required")
@@ -38,12 +59,14 @@ def parse_attlog_record(line: str) -> BiometricScanEvent:
         verify_code = int(verify)
     except ValueError as error:
         raise ValueError("ATTLOG verify mode must be numeric") from error
+    if pin == "0" and verify_code == 200:
+        return None
+    raw["verifyCode"] = verify_code
     return BiometricScanEvent(
-        device_user_id=pin,
-        event_time=_timestamp(event_time),
+        device_user_id=pin, event_time=_timestamp(event_time),
         verification_type=_verification_label(verify_code),
         attendance_state=status.strip() or None,
-        raw={"verifyCode": verify_code},
+        device_event_id=event_id, raw=raw,
     )
 
 
@@ -99,12 +122,13 @@ class GravityBiometricAdmsBridge:
             if len(lines) > 500:
                 return 413, "too many attendance records"
             try:
-                events = [parse_attlog_record(line) for line in lines]
+                parsed = [parse_attlog_record(line) for line in lines]
             except ValueError as error:
                 return 400, str(error)
+            events = [event for event in parsed if event is not None]
             for event in events:
                 self.service.record_event(device["id"], event, source="adms")
-            return 200, f"OK:{len(events)}"
+            return 200, f"OK:{len(lines)}"
 
         return 404, "not found"
 

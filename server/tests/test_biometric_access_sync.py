@@ -104,6 +104,8 @@ class BiometricAccessSyncTests(unittest.TestCase):
         rows = self.biometric.access_sync_status(device_id=device["id"])
         self.assertEqual(len(rows), 1)
         self.assertTrue(rows[0]["desiredEnabled"])
+        self.assertIsNotNone(rows[0]["validFrom"])
+        self.assertIsNotNone(rows[0]["validUntil"])
         self.assertEqual(rows[0]["command"]["state"], "pending")
         self.assertEqual(rows[0]["latestStage"], "desired")
 
@@ -111,6 +113,9 @@ class BiometricAccessSyncTests(unittest.TestCase):
             device["id"], actor_admin_user_id="admin-1"
         )
         self.assertTrue(result["processed"])
+        self.assertEqual(len(result["wireCommands"]), 2)
+        self.assertIn(":DATA UPDATE user ", result["wireCommands"][0])
+        self.assertIn(":DATA UPDATE userauthorize ", result["wireCommands"][1])
         rows = self.biometric.access_sync_status(device_id=device["id"])
         self.assertEqual(rows[0]["command"]["state"], "acked")
         self.assertEqual(rows[0]["latestStage"], "device_confirmed")
@@ -137,7 +142,10 @@ class BiometricAccessSyncTests(unittest.TestCase):
         rows = self.biometric.access_sync_status(device_id=device["id"])
         self.assertFalse(rows[0]["desiredEnabled"])
         self.assertEqual(rows[0]["command"]["action"], "disable_user")
-        self.biometric.simulate_access_command(device["id"], actor_admin_user_id="admin-1")
+        disabled = self.biometric.simulate_access_command(device["id"], actor_admin_user_id="admin-1")
+        self.assertEqual(len(disabled["wireCommands"]), 1)
+        self.assertIn(":DATA DELETE userauthorize Pin=102", disabled["wireCommands"][0])
+        self.assertNotIn("DATA DELETE user ", disabled["wireCommands"][0])
         rows = self.biometric.access_sync_status(device_id=device["id"])
         self.assertEqual(rows[0]["latestStage"], "device_confirmed")
 

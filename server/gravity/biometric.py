@@ -311,7 +311,7 @@ def _verification_label(value: object) -> str:
     text = "" if value is None else str(value).strip().casefold()
     if text in VERIFICATION_TYPES:
         return text
-    if text in {"0", "finger", "fp"}:
+    if text in {"0", "1", "finger", "fp"}:
         return "fingerprint"
     if text in {"15", "face"}:
         return "face"
