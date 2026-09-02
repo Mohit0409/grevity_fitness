@@ -22,6 +22,7 @@ from .notification import NotificationService
 from .operations import BackupManager, OperationsError
 from .runtime import RuntimeLease, RuntimeLeaseError
 from .http import create_server
+from .biometric_adms import GravityBiometricAdmsBridge, create_adms_server
 from .enquiry import EnquiryService
 from .logging_config import configure_logging
 from .canary import run_provider_canaries
@@ -34,6 +35,12 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Gravity Fitness application server")
     parser.add_argument("--host", help="Override GRAVITY_HOST")
     parser.add_argument("--port", type=int, help="Override GRAVITY_PORT")
+    parser.add_argument(
+        "--enable-biometric-adms", action="store_true",
+        help="Start the separate F09 ADMS/PUSH listener (disabled by default)",
+    )
+    parser.add_argument("--biometric-adms-host", default="127.0.0.1")
+    parser.add_argument("--biometric-adms-port", type=int, default=0)
     parser.add_argument("--check-db", action="store_true", help="Apply migrations and check SQLite integrity")
     parser.add_argument("--root", type=Path, help="Repository root (primarily for tests/operations)")
     parser.add_argument("--bootstrap-owner", metavar="USERNAME", help="Create the first owner securely")
@@ -166,10 +173,22 @@ def main() -> int:
         return 0
 
     server = create_server(settings)
+    adms_server = None
+    adms_thread = None
+    if args.enable_biometric_adms:
+        bridge = GravityBiometricAdmsBridge(server.biometric_service)
+        adms_server = create_adms_server(
+            bridge, host=args.biometric_adms_host, port=args.biometric_adms_port
+        )
+        adms_thread = Thread(target=adms_server.serve_forever, name="gravity-adms", daemon=True)
+        adms_thread.start()
+
     logger = logging.getLogger("gravity.server")
     def stop_server(_signum: int, _frame: object) -> None:
         logger.info("shutdown_requested")
         Thread(target=server.shutdown, daemon=True).start()
+        if adms_server is not None:
+            Thread(target=adms_server.shutdown, daemon=True).start()
 
     for signal_name in ("SIGINT", "SIGTERM"):
         if hasattr(signal, signal_name):
@@ -178,6 +197,9 @@ def main() -> int:
     host, port = server.server_address[:2]
     logger.info("server_started", extra={"event_data": {"host": host, "port": port}})
     print(f"Gravity Fitness listening on http://{host}:{port}")
+    if adms_server is not None:
+        adms_host, adms_port = adms_server.server_address[:2]
+        print(f"Gravity F09 ADMS listening on http://{adms_host}:{adms_port}")
     try:
         with RuntimeLease(settings):
             server.serve_forever(poll_interval=0.25)
@@ -187,6 +209,11 @@ def main() -> int:
         return 2
     finally:
         server.server_close()
+        if adms_server is not None:
+            adms_server.shutdown()
+            adms_server.server_close()
+        if adms_thread is not None:
+            adms_thread.join(timeout=2)
         logger.info("server_stopped")
     return 0
 

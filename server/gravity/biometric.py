@@ -161,6 +161,19 @@ class MockBiometricAdapter:
         return self._result()
 
 
+class PassiveAdmsAdapter:
+    """ADMS/PUSH is inbound-only; never fall back to active TCP polling."""
+
+    def _passive(self):
+        raise BiometricAdapterError("offline", "ADMS/PUSH waits for the device to contact Gravity")
+
+    def test_connection(self, device, comm_key=None): return self._passive()
+    def get_device_info(self, device, comm_key=None): return self._passive()
+    def get_users(self, device, comm_key=None): return self._passive()
+    def get_events_since(self, device, cursor, comm_key=None): return self._passive()
+    def get_status(self, device, comm_key=None): return self._passive()
+
+
 class ZKTecoF09Adapter:
     def test_connection(self, device: Mapping[str, object], comm_key: str | None = None) -> BiometricConnectionResult:
         host = str(device.get("host") or "")
@@ -432,6 +445,7 @@ class BiometricService:
         self.clock = clock
         self.adapters = dict(adapters or {})
         self.adapters.setdefault("mock", MockBiometricAdapter())
+        self.adapters.setdefault("adms", PassiveAdmsAdapter())
         self.adapters.setdefault("tcp", ZKTecoF09Adapter())
 
     def _now(self) -> int:
@@ -571,6 +585,8 @@ class BiometricService:
             errors["timezone"] = "Select a valid timezone"
         if mode == "tcp" and not host:
             errors["host"] = "IP address is required for TCP connection"
+        if mode == "adms" and not _clean_optional_text(payload.get("deviceSerial"), "Serial", maximum=120):
+            errors["deviceSerial"] = "Device serial is required for ADMS/PUSH"
         if errors:
             raise BiometricValidationError(errors)
         encrypted = self._encrypt_secret(payload.get("commKey"))
@@ -660,6 +676,8 @@ class BiometricService:
                     args.append(cleaned)
             if values["connection_mode"] == "tcp" and not values["host"]:
                 errors["host"] = "IP address is required for TCP connection"
+            if values["connection_mode"] == "adms" and not values["device_serial"]:
+                errors["deviceSerial"] = "Device serial is required for ADMS/PUSH"
             if errors:
                 raise BiometricValidationError(errors)
             if payload.get("clearCommKey"):

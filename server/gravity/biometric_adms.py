@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from .biometric import BiometricScanEvent, BiometricService, _verification_label
+
+
+@dataclass(frozen=True, slots=True)
+class AdmsRequest:
+    method: str
+    path: str
+    query: dict[str, str]
+    body: str = ""
+
+
+def parse_adms_request(method: str, target: str, body: str = "") -> AdmsRequest:
+    parts = urlsplit(target)
+    query = {key: values[-1] for key, values in parse_qs(parts.query).items() if values}
+    return AdmsRequest(method.upper(), parts.path, query, body)
+
+
+def _timestamp(value: str) -> datetime:
+    return datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+
+
+def parse_attlog_record(line: str) -> BiometricScanEvent:
+    fields = line.strip().split("\t")
+    if len(fields) < 4:
+        raise ValueError("ATTLOG record requires PIN, time, status and verify mode")
+    pin, event_time, status, verify = fields[:4]
+    pin = pin.strip()
+    if not pin:
+        raise ValueError("ATTLOG PIN is required")
+    try:
+        verify_code = int(verify)
+    except ValueError as error:
+        raise ValueError("ATTLOG verify mode must be numeric") from error
+    return BiometricScanEvent(
+        device_user_id=pin,
+        event_time=_timestamp(event_time),
+        verification_type=_verification_label(verify_code),
+        attendance_state=status.strip() or None,
+        raw={"verifyCode": verify_code},
+    )
+
+
+class GravityBiometricAdmsBridge:
+    """Push receiver logic that feeds the existing Gravity Admin biometric service."""
+
+    def __init__(self, service: BiometricService) -> None:
+        self.service = service
+        self.database = service.database
+
+    def _device(self, serial: str):
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM biometric_devices "
+                "WHERE connection_mode='adms' AND enabled=1 AND device_serial=?",
+                (serial,),
+            ).fetchone()
+        return row
+
+    def _touch(self, device_id: str) -> None:
+        now = self.service._now()
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE biometric_devices SET status='online',last_seen_at=?,updated_at=? WHERE id=?",
+                (now, now, device_id),
+            )
+            connection.commit()
+
+    def handle(self, request: AdmsRequest) -> tuple[int, str]:
+        serial = str(request.query.get("SN") or "").strip()
+        if not serial:
+            return 400, "missing SN"
+        device = self._device(serial)
+        if device is None:
+            return 403, "device not authorized"
+        self._touch(device["id"])
+
+        if request.path == "/iclock/cdata" and request.method == "GET":
+            return 200, "GET OPTION FROM: " + serial
+
+        if request.path == "/iclock/getrequest" and request.method == "GET":
+            # Shadow-safe phase: Gravity emits no F09 commands.
+            return 200, "OK"
+
+        if request.path == "/iclock/devicecmd" and request.method == "POST":
+            return 200, "OK"
+
+        if request.path == "/iclock/cdata" and request.method == "POST":
+            if str(request.query.get("table") or "").upper() != "ATTLOG":
+                return 400, "unsupported table"
+            lines = [line for line in request.body.splitlines() if line.strip()]
+            if len(lines) > 500:
+                return 413, "too many attendance records"
+            try:
+                events = [parse_attlog_record(line) for line in lines]
+            except ValueError as error:
+                return 400, str(error)
+            for event in events:
+                self.service.record_event(device["id"], event, source="adms")
+            return 200, f"OK:{len(events)}"
+
+        return 404, "not found"
+
+
+MAX_ADMS_BODY_BYTES = 512 * 1024
+
+
+def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status: int, body: str) -> None:
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _dispatch(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                self._reply(400, "invalid content length")
+                return
+            if length < 0 or length > MAX_ADMS_BODY_BYTES:
+                self._reply(413, "request body too large")
+                return
+            raw = self.rfile.read(length) if length else b""
+            request = parse_adms_request(
+                self.command, self.path, raw.decode("utf-8", errors="replace")
+            )
+            status, body = bridge.handle(request)
+            self._reply(status, body)
+
+        do_GET = _dispatch
+        do_POST = _dispatch
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    return Handler
+
+
+def create_adms_server(
+    bridge: GravityBiometricAdmsBridge,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> ThreadingHTTPServer:
+    """Create an ADMS listener. Defaults are loopback-only for safe development."""
+    if not 0 <= int(port) <= 65535:
+        raise ValueError("ADMS port must be between 0 and 65535")
+    return ThreadingHTTPServer((host, int(port)), _handler_factory(bridge))

@@ -249,6 +249,7 @@
       facts.className = 'biometric-facts';
       [
         ['Device ID', device.deviceIdentifier || '1'],
+        ['Serial', device.deviceSerial || 'not set'],
         ['Mode', device.connectionMode || 'tcp'],
         ['Comm key', device.commKeyConfigured ? 'configured' : 'not saved'],
         ['Last sync', device.lastSyncAt ? formatTime(device.lastSyncAt) : 'never'],
@@ -263,7 +264,8 @@
       const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'ghost'; edit.textContent = 'Edit';
       const test = document.createElement('button'); test.type = 'button'; test.textContent = 'Test';
       const sync = document.createElement('button'); sync.type = 'button'; sync.className = 'ghost'; sync.textContent = 'Sync';
-      edit.disabled = test.disabled = sync.disabled = !hasPermission('biometric.manage');
+      edit.disabled = !hasPermission('biometric.manage');
+      test.disabled = sync.disabled = !hasPermission('biometric.manage') || device.connectionMode === 'adms';
       edit.addEventListener('click', () => openDeviceDialog(device));
       test.addEventListener('click', () => testDevice(device.id, test));
       sync.addEventListener('click', () => syncDevice(device.id, sync));
@@ -332,7 +334,8 @@
     $('biometricMode').value = device?.connectionMode || 'tcp';
     $('biometricModel').value = device?.model || 'F09';
     $('biometricIdentifier').value = device?.deviceIdentifier || '1';
-    $('biometricHost').value = device?.host || (device?.connectionMode === 'mock' ? '' : '192.168.1.201');
+    $('biometricSerial').value = device?.deviceSerial || '';
+    $('biometricHost').value = device?.connectionMode === 'tcp' ? (device?.host || '192.168.1.201') : '';
     $('biometricPort').value = device?.port || 4370;
     $('biometricTimezone').value = device?.timezone || 'Asia/Kolkata';
     $('biometricDuplicateWindow').value = device?.duplicateWindowSeconds || 120;
@@ -355,6 +358,7 @@
       vendor: 'zkteco',
       model: $('biometricModel').value.trim() || 'F09',
       deviceIdentifier: $('biometricIdentifier').value.trim() || '1',
+      deviceSerial: $('biometricSerial').value.trim(),
       host: $('biometricHost').value.trim(),
       port: Number($('biometricPort').value || 4370),
       connectionMode: mode,
@@ -362,7 +366,7 @@
       duplicateWindowSeconds: Number($('biometricDuplicateWindow').value || 120),
       visitGapSeconds: Number($('biometricVisitGap').value || 14400),
     };
-    if (mode === 'mock') body.host = '';
+    if (mode !== 'tcp') body.host = '';
     if ($('biometricCommKey').value) body.commKey = $('biometricCommKey').value;
     try {
       if ($('biometricDeviceId').value) {
