@@ -128,7 +128,7 @@ class GravityBiometricAdmsBridge:
             return 200, "OK"
 
         if request.path == "/iclock/cdata" and request.method == "POST":
-            if str(request.query.get("table") or "").upper() != "ATTLOG":
+            if str(request.query.get("table") or "").upper() not in {"ATTLOG", "TRANSACTION"}:
                 return 400, "unsupported table"
             lines = [line for line in request.body.splitlines() if line.strip()]
             if len(lines) > 500:
