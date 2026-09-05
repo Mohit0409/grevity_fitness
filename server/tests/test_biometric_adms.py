@@ -383,6 +383,71 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         wrong_status = armed.access_sync_status(device_id=wrong_serial["id"])[0]
         self.assertIsNone(wrong_status["command"])
 
+    def test_real_outbound_disarm_blocks_previously_queued_command(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Disarm Test F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "5", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        armed_settings = replace(
+            self.settings, biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("299",),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        member = self._member()
+        armed.create_mapping(
+            {"deviceId": real["id"], "deviceUserId": "299", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        disarmed_settings = replace(armed_settings, biometric_adms_real_outbound_enabled=False)
+        disarmed = BiometricService(self.database, disarmed_settings, self.admin, clock=self.clock)
+        bridge = GravityBiometricAdmsBridge(disarmed)
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual((status, body), (200, "OK"))
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT state,attempts FROM biometric_access_commands WHERE device_id=? AND device_user_id='299'",
+                (real["id"],),
+            ).fetchone()
+        self.assertEqual((row["state"], int(row["attempts"])), ("pending", 0))
+
+    def test_real_outbound_does_not_deliver_pending_command_for_other_pin(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Wrong PIN Test F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "6", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        armed_settings = replace(
+            self.settings, biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("299",),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        bridge = GravityBiometricAdmsBridge(armed)
+        with self.database.session() as connection:
+            connection.execute(
+                "INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) "
+                "VALUES ('manual-wrong-pin',?,?,?,?,?,'pending',?)",
+                (real["id"], "NYU7251400254", "300", "disable_user",
+                 '{"enabled":false,"name":"Wrong PIN","pin":"300","valid_from":null,"valid_until":null}',
+                 self.clock.value),
+            )
+            connection.commit()
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual((status, body), (200, "OK"))
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT state,attempts FROM biometric_access_commands WHERE id='manual-wrong-pin'"
+            ).fetchone()
+        self.assertEqual((row["state"], int(row["attempts"])), ("pending", 0))
+
     def test_failed_wire_ack_retries_only_failed_part(self) -> None:
         member = self._member()
         self.biometric.create_mapping(
