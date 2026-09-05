@@ -9,6 +9,7 @@ from server.gravity.admin import AdminService
 from server.gravity.admin_software import (
     AdminSoftwareConflict,
     AdminSoftwareService,
+    AdminSoftwareValidationError,
 )
 from server.gravity.config import Settings
 from server.gravity.database import Database
@@ -182,6 +183,13 @@ class AdminSoftwareServiceTests(unittest.TestCase):
                  "Basic", 99900, "INR", 1, "active", self.clock.value, self.clock.value + 86400,
                  "admin_manual", self.clock.value, self.clock.value),
             )
+
+    def test_staff_can_be_created_without_phone_for_legacy_import(self) -> None:
+        created = self.service.create_customer_bundle({"personType": "staff", "displayName": "Legacy Staff", "phone": "", "joinedAt": self.clock.value - 86400, "status": "active", "designation": "other"}, actor_admin_user_id="admin-1")
+        self.assertIsNone(created["customer"]["phone"])
+        self.assertEqual(created["customer"]["personType"], "staff")
+        with self.assertRaises(AdminSoftwareValidationError):
+            self.service.create_customer_bundle({"personType": "member", "displayName": "No Phone Member", "phone": "", "planId": "plan-basic-monthly"}, actor_admin_user_id="admin-1")
 
     def test_initial_overpayment_rolls_back_entire_customer_transaction(self) -> None:
         with self.assertRaises(AdminSoftwareConflict):

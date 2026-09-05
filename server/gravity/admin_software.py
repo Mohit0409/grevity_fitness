@@ -326,15 +326,16 @@ class AdminSoftwareService:
             name = ""
             errors["displayName"] = str(error)
         try:
-            phone = normalize_phone(str(payload.get("phone", "")))
-        except ValueError:
-            phone = ""
-            errors["phone"] = "Use an international mobile number such as +919876543210"
-        try:
             person_type = _clean_person_type(payload.get("personType"))
         except ValueError as error:
             person_type = "member"
             errors["personType"] = str(error)
+        raw_phone = str(payload.get("phone", "")).strip()
+        try:
+            phone = None if person_type == "staff" and not raw_phone else normalize_phone(raw_phone)
+        except ValueError:
+            phone = ""
+            errors["phone"] = "Use an international mobile number such as +919876543210"
         try:
             note = _clean_note(payload.get("note"))
         except ValueError as error:
