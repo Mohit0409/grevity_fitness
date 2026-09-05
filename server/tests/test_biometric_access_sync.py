@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -160,6 +162,35 @@ class BiometricAccessSyncTests(unittest.TestCase):
         with self.assertRaises(BiometricValidationError):
             self.biometric.simulate_access_command(device["id"], actor_admin_user_id="admin-1")
 
+    def test_real_outbound_audit_metadata_is_not_labeled_simulator_only(self) -> None:
+        device = self.create_device("NYU7251400254")
+        member = self.create_member("26")
+        armed_settings = replace(
+            self.settings,
+            biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("107",),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        armed.create_mapping(
+            {"deviceId": device["id"], "deviceUserId": "107", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        rows = armed.access_sync_status(device_id=device["id"])
+        self.assertEqual(rows[0]["command"]["state"], "pending")
+        armed.reconcile_device_access(device["id"], actor_admin_user_id="admin-1")
+        with self.database.session() as connection:
+            desired = connection.execute(
+                "SELECT detail_json FROM biometric_access_sync_audit WHERE device_id=? AND stage='desired' ORDER BY id DESC LIMIT 1",
+                (device["id"],),
+            ).fetchone()
+            audits = connection.execute(
+                "SELECT action,metadata_json FROM admin_audit_log WHERE action IN ('biometric_access_refreshed','biometric_access_reconciled') ORDER BY id",
+            ).fetchall()
+        self.assertFalse(json.loads(desired["detail_json"])["simulatorOnly"])
+        self.assertTrue(audits)
+        self.assertTrue(all(not json.loads(row["metadata_json"])["simulatorOnly"] for row in audits))
     def test_reconcile_leaves_unmanaged_reported_user_untouched(self) -> None:
         device = self.create_device("SIM-F09-RECON")
         member = self.create_member("23")

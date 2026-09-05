@@ -145,7 +145,7 @@ class BiometricAccessSyncService:
         )
         self._audit(connection, device["id"], "desired", person_id=str(desired["person_id"]),
                     device_user_id=str(desired["device_user_id"]), command_id=command_id,
-                    detail={"action": action, "simulatorOnly": True})
+                    detail={"action": action, "simulatorOnly": self._simulator_device(device)})
         return command_id
     def _upsert_desired(self, connection, device, desired: Mapping[str, object]) -> tuple[bool, bool]:
         previous = connection.execute(
@@ -190,7 +190,7 @@ class BiometricAccessSyncService:
             self.admin_service._audit(
                 connection, actor_admin_user_id, "biometric_access_refreshed",
                 target_type="biometric_device", target_id=device_id,
-                metadata={"checked": checked, "changed": changed, "commandsQueued": queued, "simulatorOnly": True},
+                metadata={"checked": checked, "changed": changed, "commandsQueued": queued, "simulatorOnly": self._simulator_device(device)},
             )
             connection.commit()
         return AccessRefreshSummary(checked, changed, queued)
@@ -237,7 +237,7 @@ class BiometricAccessSyncService:
             self.admin_service._audit(
                 connection, actor_admin_user_id, "biometric_access_disabled",
                 target_type="customer", target_id=person_id,
-                metadata={"deviceId": device_id, "deviceUserId": device_user_id, "simulatorOnly": True},
+                metadata={"deviceId": device_id, "deviceUserId": device_user_id, "simulatorOnly": self._simulator_device(device)},
             )
             connection.commit()
         return AccessRefreshSummary(1, 1 if did_change else 0, 1 if did_queue else 0)
@@ -314,7 +314,7 @@ class BiometricAccessSyncService:
                 target_type="biometric_device", target_id=device_id,
                 metadata={"checked": checked, "commandsQueued": queued,
                           "openCommands": open_commands, "unmanagedReported": unmanaged,
-                          "simulatorOnly": True},
+                          "simulatorOnly": self._simulator_device(device)},
             )
             connection.commit()
         return AccessReconcileSummary(checked, queued, open_commands, unmanaged)
@@ -561,7 +561,7 @@ class BiometricAccessSyncService:
             self.admin_service._audit(
                 connection, actor_admin_user_id, "biometric_access_recovery",
                 target_type="system", target_id="biometric_access",
-                metadata={"requeued": requeued, "exhausted": exhausted, "simulatorOnly": True},
+                metadata={"requeued": requeued, "exhausted": exhausted},
             )
             connection.commit()
         return {"requeued": requeued, "exhausted": exhausted}
