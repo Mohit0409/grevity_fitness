@@ -112,6 +112,28 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         )
         self.assertEqual((status, body), (200, "OK"))
 
+    def test_security_push_acc_registration_flow(self) -> None:
+        status, body = self.bridge.handle(parse_adms_request(
+            "GET", "/iclock/cdata?SN=SIM-F09-ADMS&options=all&pushver=3.1.2&DeviceType=acc&PushOptionsFlag=1"))
+        self.assertEqual(status, 200)
+        self.assertIn("registry=ok", body)
+        self.assertIn("RegistryCode=", body)
+        self.assertIn("PushProtVer=3.0.1", body)
+        self.assertIn("Realtime=1", body)
+        status, registry = self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/registry?SN=SIM-F09-ADMS", "DeviceType=acc,~DeviceName=F09"))
+        self.assertEqual(status, 200)
+        self.assertTrue(registry.startswith("RegistryCode="))
+        status, config = self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/push?SN=SIM-F09-ADMS"))
+        self.assertEqual(status, 200)
+        self.assertIn("TransTables=User Transaction", config)
+        self.assertIn("Realtime=1", config)
+        self.assertEqual(self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/cdata?SN=SIM-F09-ADMS&table=options", "DeviceName=F09")), (200, "OK"))
+        self.assertEqual(self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/cdata?SN=SIM-F09-ADMS&table=rtstate", "time=2026-09-05 20:00:00")), (200, "OK"))
+
     def test_observed_f09_key_value_records_map_fingerprint_and_face(self) -> None:
         finger = parse_attlog_record(
             "time=2026-09-02 17:30:55\tpin=13\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=1\tindex=91364"
@@ -640,6 +662,24 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         self.assertNotIn("biodata", disable_body.casefold())
         self.assertNotIn("biophoto", disable_body.casefold())
 
+
+    def test_security_push_registry_sets_session_cookie(self) -> None:
+        server = create_adms_server(self.bridge)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = int(server.server_address[1])
+            with urlopen(f"http://127.0.0.1:{port}/iclock/registry?SN=SIM-F09-ADMS",
+                         data=b"DeviceType=acc,~DeviceName=F09", timeout=2) as response:
+                body = response.read().decode("utf-8")
+                cookie = response.headers.get("Set-Cookie", "")
+            self.assertTrue(body.startswith("RegistryCode="))
+            self.assertIn("JSESSIONID=", cookie)
+            self.assertIn("HttpOnly", cookie)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_loopback_http_listener_feeds_same_admin_device_state(self) -> None:
         server = create_adms_server(self.bridge)

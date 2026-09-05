@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from hashlib import sha256
 from urllib.parse import parse_qs, urlsplit
 
 from .biometric import BiometricScanEvent, BiometricService, _verification_label
@@ -71,6 +72,24 @@ def parse_attlog_record(line: str) -> BiometricScanEvent | None:
     )
 
 
+def _security_push_ids(serial: str) -> tuple[str, str]:
+    registry = sha256(("gravity-registry:" + serial).encode("utf-8")).hexdigest()[:16]
+    session = sha256(("gravity-session:" + serial).encode("utf-8")).hexdigest()[:32]
+    return registry, session
+
+
+def _security_push_config(serial: str, *, registered: bool) -> str:
+    registry, session = _security_push_ids(serial)
+    lines = []
+    if registered:
+        lines.extend(("registry=ok", "RegistryCode=" + registry, "PushProtVer=3.0.1"))
+    lines.extend(("ServerVersion=3.0.1", "ServerName=Gravity", "ErrorDelay=30",
+                  "RequestDelay=2", "TransTimes=00:00;23:59", "TransInterval=1",
+                  "TransTables=User Transaction", "Realtime=1",
+                  "SessionID=" + session, "TimeoutSec=10"))
+    return "\n".join(lines)
+
+
 class GravityBiometricAdmsBridge:
     """Push receiver logic that feeds the existing Gravity Admin biometric service."""
 
@@ -110,12 +129,21 @@ class GravityBiometricAdmsBridge:
         self._touch(device["id"])
 
         if request.path == "/iclock/cdata" and request.method == "GET":
+            if str(request.query.get("DeviceType") or "").casefold() == "acc":
+                return 200, _security_push_config(serial, registered=True)
             return 200, "\n".join((
                 "GET OPTION FROM: " + serial,
                 "ErrorDelay=30", "Delay=10", "TransTimes=00:00;23:59",
                 "TransInterval=1", "TransFlag=1111000000", "Realtime=1",
                 "Encrypt=0", "PushProtVer=3.0.1",
             ))
+
+        if request.path == "/iclock/registry" and request.method == "POST":
+            registry, _session = _security_push_ids(serial)
+            return 200, "RegistryCode=" + registry
+
+        if request.path == "/iclock/push" and request.method == "POST":
+            return 200, _security_push_config(serial, registered=False)
 
         if request.path == "/iclock/getrequest" and request.method == "GET":
             if not self.service.access_sync.outbound_device_allowed(device):
@@ -133,7 +161,12 @@ class GravityBiometricAdmsBridge:
             return 200, "OK"
 
         if request.path == "/iclock/cdata" and request.method == "POST":
-            if str(request.query.get("table") or "").upper() not in {"ATTLOG", "TRANSACTION", "RTLOG"}:
+            table = str(request.query.get("table") or "").upper()
+            if table in {"OPTIONS", "RTSTATE"}:
+                return 200, "OK"
+            if table == "TABLEDATA" and str(request.query.get("type") or "").casefold() == "registry":
+                return 200, "OK"
+            if table not in {"ATTLOG", "TRANSACTION", "RTLOG"}:
                 return 400, "unsupported table"
             lines = [line for line in request.body.splitlines() if line.strip()]
             if len(lines) > 500:
@@ -155,11 +188,13 @@ MAX_ADMS_BODY_BYTES = 512 * 1024
 
 def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        def _reply(self, status: int, body: str) -> None:
+        def _reply(self, status: int, body: str, *, session_id: str = "") -> None:
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            if session_id:
+                self.send_header("Set-Cookie", f"JSESSIONID={session_id}; Path=/; HttpOnly")
             self.end_headers()
             self.wfile.write(data)
 
@@ -178,7 +213,12 @@ def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequest
                 remote_ip=str(self.client_address[0]),
             )
             status, body = bridge.handle(request)
-            self._reply(status, body)
+            session_id = ""
+            serial = str(request.query.get("SN") or "").strip()
+            if status == 200 and serial and (request.path in {"/iclock/registry", "/iclock/push"} or
+                                              str(request.query.get("DeviceType") or "").casefold() == "acc"):
+                _registry, session_id = _security_push_ids(serial)
+            self._reply(status, body, session_id=session_id)
 
         do_GET = _dispatch
         do_POST = _dispatch
