@@ -462,6 +462,50 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual((row["state"], int(row["attempts"])), ("pending", 0))
 
+    def test_real_outbound_rearm_rejects_previous_runtime_acknowledgement(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Stale ACK Test F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "8", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        armed_settings = replace(
+            self.settings, biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("299",),
+        )
+        first_runtime = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        member = self._member()
+        first_runtime.create_mapping(
+            {"deviceId": real["id"], "deviceUserId": "299", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        first_bridge = GravityBiometricAdmsBridge(first_runtime)
+        status, body = first_bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual(status, 200)
+        command_id = int(body.splitlines()[0].split(":", 2)[1])
+
+        rearmed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        rearmed_bridge = GravityBiometricAdmsBridge(rearmed)
+        status, body = rearmed_bridge.handle(parse_adms_request(
+            "POST", "/iclock/devicecmd?SN=NYU7251400254",
+            f"ID={command_id}&Return=0&CMD=DATA UPDATE",
+        ))
+        self.assertEqual(status, 400)
+        self.assertIn("previous server runtime", body)
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT state,wire_acked_ids_json,return_code,completed_at FROM biometric_access_commands "
+                "WHERE device_id=? AND device_user_id='299'",
+                (real["id"],),
+            ).fetchone()
+        self.assertEqual(row["state"], "delivered")
+        self.assertEqual(row["wire_acked_ids_json"], "[]")
+        self.assertIsNone(row["return_code"])
+        self.assertIsNone(row["completed_at"])
+
     def test_real_outbound_does_not_deliver_pending_command_for_other_pin(self) -> None:
         real = self.biometric.create_device(
             {

@@ -417,6 +417,8 @@ class BiometricAccessSyncService:
                 raise ValueError("no delivered F09 command is awaiting acknowledgement")
             if not self.outbound_device_allowed(device, str(command["device_user_id"])):
                 raise ValueError("F09 outbound acknowledgement target is not allowed")
+            if not self._simulator_device(device) and str(command["id"]) not in self._real_runtime_command_ids:
+                raise ValueError("F09 acknowledgement belongs to a previous server runtime")
             payload = loads(command["payload_json"])
             wire_commands = self._wire_commands(command, payload)
             by_id = {self._wire_id(text): text for text in wire_commands}
