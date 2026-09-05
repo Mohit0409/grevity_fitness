@@ -10,6 +10,7 @@ import re
 
 
 GSTIN_PATTERN = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+CONTROLLED_F09_SERIAL = "NYU7251400254"
 
 
 def _load_dotenv(path: Path, target: dict[str, str]) -> None:
@@ -216,6 +217,8 @@ class Settings:
             raise ValueError("Controlled real F09 outbound requires exactly one allowed serial")
         if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_pins) != 1:
             raise ValueError("Controlled real F09 outbound requires exactly one allowed user ID")
+        if biometric_adms_real_outbound_enabled and biometric_adms_real_outbound_serials != (CONTROLLED_F09_SERIAL,):
+            raise ValueError(f"Controlled real F09 outbound is restricted to serial {CONTROLLED_F09_SERIAL}")
 
         for origin in additional_origins:
             parsed_origin = urlsplit(origin)
@@ -321,6 +324,8 @@ class Settings:
                 raise RuntimeError("Controlled real F09 outbound requires exactly one allowed serial")
             if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_pins) != 1:
                 raise RuntimeError("Controlled real F09 outbound requires exactly one allowed user ID")
+            if self.biometric_adms_real_outbound_enabled and self.biometric_adms_real_outbound_serials != (CONTROLLED_F09_SERIAL,):
+                raise RuntimeError(f"Controlled real F09 outbound is restricted to serial {CONTROLLED_F09_SERIAL}")
 
     @property
     def firebase_client_configured(self) -> bool:

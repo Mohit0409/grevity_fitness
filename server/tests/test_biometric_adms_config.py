@@ -49,6 +49,14 @@ class BiometricAdmsConfigTests(unittest.TestCase):
                 "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254,OTHER-F09",
                 "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299",
             })
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={
+                "SECRET_KEY": SECRET,
+                "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "OTHER-F09",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299",
+            })
         armed = Settings.load(root_dir=ROOT, environ={
             "SECRET_KEY": SECRET,
             "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
