@@ -123,6 +123,18 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         self.assertEqual(finger.device_event_id, "91364")
         self.assertIsNone(system)
 
+    def test_rtlog_table_accepts_live_f09_access_records(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping({"deviceId": self.device["id"], "deviceUserId": "506", "personId": member["id"]}, actor_admin_user_id="admin-1")
+        body = ("time=2026-09-05 19:20:00\tpin=506\tcardno=0\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=1\tindex=93001\n"
+                "time=2026-09-05 19:21:00\tpin=506\tcardno=0\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=15\tindex=93002\n"
+                "time=2026-09-05 19:21:01\tpin=0\tcardno=0\teventaddr=1\tevent=202\tinoutstatus=2\tverifytype=200\tindex=93003")
+        status, response = self.bridge.handle(parse_adms_request("POST", "/iclock/cdata?SN=SIM-F09-ADMS&table=rtlog", body))
+        self.assertEqual((status, response), (200, "OK:3"))
+        with self.database.session() as connection:
+            rows = connection.execute("SELECT device_user_id,verification_type,is_duplicate FROM attendance_events ORDER BY event_time").fetchall()
+        self.assertEqual([(r["device_user_id"], r["verification_type"], r["is_duplicate"]) for r in rows], [("506", "fingerprint", 0), ("506", "face", 1)])
+
     def test_transaction_table_accepts_observed_f09_access_records(self) -> None:
         member = self._member()
         self.biometric.create_mapping({"deviceId": self.device["id"], "deviceUserId": "506", "personId": member["id"]}, actor_admin_user_id="admin-1")
