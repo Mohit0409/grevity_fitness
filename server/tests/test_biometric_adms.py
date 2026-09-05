@@ -271,6 +271,20 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         )
         self.assertEqual(retry_body.splitlines(), [commands[1]])
 
+    def test_duplicate_enabled_adms_serial_is_rejected(self) -> None:
+        for identifier in ("dup-a", "dup-b"):
+            self.biometric.create_device(
+                {
+                    "name": f"Duplicate {identifier}", "vendor": "zkteco", "model": "F09",
+                    "deviceIdentifier": identifier, "deviceSerial": "NYU7251400254",
+                    "connectionMode": "adms", "timezone": "Asia/Kolkata",
+                }, actor_admin_user_id="admin-1",
+            )
+        status, body = self.bridge.handle(
+            parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254")
+        )
+        self.assertEqual((status, body), (403, "device not authorized"))
+
     def test_real_f09_getrequest_stays_hard_blocked(self) -> None:
         real = self.biometric.create_device(
             {

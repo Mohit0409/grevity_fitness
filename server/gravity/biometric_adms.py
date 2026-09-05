@@ -80,12 +80,12 @@ class GravityBiometricAdmsBridge:
 
     def _device(self, serial: str):
         with self.database.session() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 "SELECT * FROM biometric_devices "
-                "WHERE connection_mode='adms' AND enabled=1 AND device_serial=?",
+                "WHERE connection_mode='adms' AND enabled=1 AND device_serial=? LIMIT 2",
                 (serial,),
-            ).fetchone()
-        return row
+            ).fetchall()
+        return rows[0] if len(rows) == 1 else None
 
     def _touch(self, device_id: str) -> None:
         now = self.service._now()
