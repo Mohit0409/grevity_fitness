@@ -101,7 +101,11 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         status, body = self.bridge.handle(
             parse_adms_request("GET", "/iclock/cdata?SN=SIM-F09-ADMS&options=all")
         )
-        self.assertEqual((status, body), (200, "GET OPTION FROM: SIM-F09-ADMS"))
+        self.assertEqual(status, 200)
+        self.assertIn("GET OPTION FROM: SIM-F09-ADMS", body)
+        self.assertIn("Realtime=1", body)
+        self.assertIn("TransInterval=1", body)
+        self.assertIn("PushProtVer=3.0.1", body)
         self.assertEqual(self.biometric.list_devices()[0]["status"], "online")
         status, body = self.bridge.handle(
             parse_adms_request("GET", "/iclock/getrequest?SN=SIM-F09-ADMS")
@@ -165,7 +169,9 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             "GET", "/iclock/cdata?SN=SIM-F09-ADMS&options=all", remote_ip="192.168.1.201"
         ))
         self.assertEqual(denied, (403, "source not authorized"))
-        self.assertEqual(allowed, (200, "GET OPTION FROM: SIM-F09-ADMS"))
+        self.assertEqual(allowed[0], 200)
+        self.assertIn("GET OPTION FROM: SIM-F09-ADMS", allowed[1])
+        self.assertIn("Realtime=1", allowed[1])
 
     def test_unknown_device_is_rejected(self) -> None:
         status, body = self.bridge.handle(
@@ -646,7 +652,8 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
                 timeout=2,
             ) as response:
                 body = response.read().decode("utf-8")
-            self.assertEqual(body, "GET OPTION FROM: SIM-F09-ADMS")
+            self.assertIn("GET OPTION FROM: SIM-F09-ADMS", body)
+            self.assertIn("Realtime=1", body)
             self.assertEqual(self.biometric.list_devices()[0]["status"], "online")
         finally:
             server.shutdown()

@@ -110,7 +110,12 @@ class GravityBiometricAdmsBridge:
         self._touch(device["id"])
 
         if request.path == "/iclock/cdata" and request.method == "GET":
-            return 200, "GET OPTION FROM: " + serial
+            return 200, "\n".join((
+                "GET OPTION FROM: " + serial,
+                "ErrorDelay=30", "Delay=10", "TransTimes=00:00;23:59",
+                "TransInterval=1", "TransFlag=1111000000", "Realtime=1",
+                "Encrypt=0", "PushProtVer=3.0.1",
+            ))
 
         if request.path == "/iclock/getrequest" and request.method == "GET":
             if not self.service.access_sync.outbound_device_allowed(device):
