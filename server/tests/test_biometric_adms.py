@@ -429,6 +429,39 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual((row["state"], int(row["attempts"])), ("pending", 0))
 
+    def test_real_outbound_rearm_does_not_deliver_previous_runtime_command(self) -> None:
+        real = self.biometric.create_device(
+            {
+                "name": "Rearm Test F09", "vendor": "zkteco", "model": "F09",
+                "deviceIdentifier": "7", "deviceSerial": "NYU7251400254",
+                "connectionMode": "adms", "timezone": "Asia/Kolkata",
+            }, actor_admin_user_id="admin-1",
+        )["device"]
+        armed_settings = replace(
+            self.settings, biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("299",),
+        )
+        first_runtime = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        member = self._member()
+        first_runtime.create_mapping(
+            {"deviceId": real["id"], "deviceUserId": "299", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        # Simulate a restart/re-arm: a new service instance must not inherit delivery
+        # authority for pending real-device commands created by the prior runtime.
+        rearmed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        bridge = GravityBiometricAdmsBridge(rearmed)
+        status, body = bridge.handle(parse_adms_request("GET", "/iclock/getrequest?SN=NYU7251400254"))
+        self.assertEqual((status, body), (200, "OK"))
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT state,attempts FROM biometric_access_commands WHERE device_id=? AND device_user_id='299'",
+                (real["id"],),
+            ).fetchone()
+        self.assertEqual((row["state"], int(row["attempts"])), ("pending", 0))
+
     def test_real_outbound_does_not_deliver_pending_command_for_other_pin(self) -> None:
         real = self.biometric.create_device(
             {

@@ -34,6 +34,9 @@ class BiometricAccessSyncService:
         self.admin_service = admin_service
         self.settings = settings
         self.clock = clock
+        # Real F09 commands are scoped to this server runtime. Pending rows from an older
+        # armed session must not become deliverable after a restart/re-arm.
+        self._real_runtime_command_ids: set[str] = set()
 
     def _now(self) -> int:
         return int(self.clock())
@@ -143,6 +146,8 @@ class BiometricAccessSyncService:
             "VALUES (?,?,?,?,?,?,'pending',?)",
             (command_id, device["id"], device["device_serial"], desired["device_user_id"], action, payload_json, self._now()),
         )
+        if not self._simulator_device(device):
+            self._real_runtime_command_ids.add(command_id)
         self._audit(connection, device["id"], "desired", person_id=str(desired["person_id"]),
                     device_user_id=str(desired["device_user_id"]), command_id=command_id,
                     detail={"action": action, "simulatorOnly": self._simulator_device(device)})
@@ -358,6 +363,9 @@ class BiometricAccessSyncService:
                 connection.commit()
                 return []
             if not self.outbound_device_allowed(device, str(command["device_user_id"])):
+                connection.commit()
+                return []
+            if not self._simulator_device(device) and str(command["id"]) not in self._real_runtime_command_ids:
                 connection.commit()
                 return []
             payload = loads(command["payload_json"])
