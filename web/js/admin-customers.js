@@ -59,13 +59,9 @@
     return Number.isNaN(date.getTime()) ? null : Math.floor(date.getTime() / 1000);
   }
 
-  function maskPhone(value) {
-    const phone = String(value || '');
-    if (!phone) return '--';
-    const digits = phone.replace(/\D/g, '');
-    if (digits.length < 4) return phone;
-    const prefix = phone.startsWith('+91') ? '+91 ' : '';
-    return `${prefix}????? ${digits.slice(-4)}`;
+  function displayPhone(value) {
+    const phone = String(value || '').trim();
+    return phone || 'Not available';
   }
 
   function statusBadge(status) {
@@ -154,7 +150,7 @@
       const strong = document.createElement('strong'); strong.textContent = member.displayName || 'Person';
       const created = document.createElement('small'); created.textContent = `${staff ? 'Joined' : 'Member since'} ${formatDate(member.joinedAt || member.createdAt)}`;
       name.append(strong, document.createElement('br'), created);
-      const phone = document.createElement('td'); phone.textContent = maskPhone(member.phone);
+      const phone = document.createElement('td'); phone.textContent = displayPhone(member.phone);
       const type = document.createElement('td'); type.textContent = staff ? 'Staff' : 'Member';
       const plan = document.createElement('td'); plan.textContent = staff ? designationLabel(member.designation) : (membership?.planName || '--');
       const expiry = document.createElement('td'); expiry.textContent = membership ? formatDate(membership.endsAt) : '--';
@@ -166,7 +162,7 @@
 
       const card = document.createElement('article'); card.className = 'mobile-record'; card.setAttribute('role', 'listitem');
       const head = document.createElement('div'); head.className = 'mobile-record-head';
-      const label = document.createElement('div'); const cname = document.createElement('strong'); cname.textContent = member.displayName || 'Person'; const cphone = document.createElement('small'); cphone.textContent = maskPhone(member.phone); label.append(cname, cphone); head.append(label, statusBadge(member.status === 'disabled' ? 'inactive' : member.status));
+      const label = document.createElement('div'); const cname = document.createElement('strong'); cname.textContent = member.displayName || 'Person'; const cphone = document.createElement('small'); cphone.textContent = displayPhone(member.phone); label.append(cname, cphone); head.append(label, statusBadge(member.status === 'disabled' ? 'inactive' : member.status));
       const meta = document.createElement('dl'); meta.className = 'mobile-record-facts';
       const facts = staff
         ? [['Type', 'Staff'], ['Designation', designationLabel(member.designation)], ['Joined', formatDate(member.joinedAt)]]
@@ -279,6 +275,51 @@
     section.append(h, list); root.appendChild(section);
   }
 
+  async function changeProfilePhoto(member, button) {
+    if (!member?.id || !hasPermission('members.manage')) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/jpeg,image/png,image/webp';
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      setBusy(button, true, 'Saving photo...');
+      try {
+        const blob = await window.GravityReceiptAdmin.preparePhoto(file);
+        await window.GravityReceiptAdmin.uploadPhoto(member.id, blob);
+        core().flash('Profile photo updated.');
+        await refreshSelected();
+      } catch (error) {
+        core().flash(error?.message || 'Profile photo could not be saved.', 'error');
+      } finally {
+        setBusy(button, false);
+      }
+    }, { once: true });
+    input.click();
+  }
+
+  async function openF09Setup(member) {
+    if (!member?.id || !hasPermission('biometric.manage')) return;
+    $('customerDrawer')?.close();
+    await core()?.openView?.('biometric');
+    await window.GravityBiometricAdmin?.focusMappingForPerson?.(member);
+  }
+
+  function renderF09Setup(root, member) {
+    const section = document.createElement('section'); section.className = 'profile-section';
+    const head = document.createElement('div'); head.className = 'profile-section-head';
+    const title = document.createElement('h4'); title.textContent = 'F09 access setup'; head.appendChild(title);
+    const note = document.createElement('p'); note.className = 'field-hint';
+    note.textContent = 'Gravity is the member source of truth. Link this member to an F09 PIN here, then enroll fingerprint/face on the F09 device. This screen does not copy or store biometric templates.';
+    section.append(head, note);
+    if (hasPermission('biometric.manage')) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'ghost'; button.textContent = 'Continue to F09 setup';
+      button.addEventListener('click', () => openF09Setup(member));
+      section.appendChild(button);
+    }
+    root.appendChild(section);
+  }
+
   function renderCustomerProfile() {
     const detail = state.detail; if (!detail?.customer) return;
     const member = detail.customer;
@@ -307,8 +348,9 @@
       body.appendChild(notice);
       const actions = document.createElement('div'); actions.className = 'profile-actions';
       const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'ghost'; edit.textContent = 'Edit Staff'; edit.disabled = !hasPermission('members.manage'); edit.addEventListener('click', openEdit);
+      const photo = document.createElement('button'); photo.type = 'button'; photo.className = 'ghost'; photo.textContent = 'Change photo'; photo.disabled = !hasPermission('members.manage'); photo.addEventListener('click', () => changeProfilePhoto(member, photo));
       const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'customerAccessToggle'; toggle.className = 'ghost'; toggle.textContent = member.status === 'active' ? 'Mark inactive' : 'Mark active'; toggle.disabled = !hasPermission('members.manage'); toggle.addEventListener('click', () => toggleStatus(toggle));
-      actions.append(edit, toggle); body.appendChild(actions);
+      actions.append(edit, photo, toggle); body.appendChild(actions);
       window.GravityBiometricAdmin?.renderPersonAttendance?.(body, member);
       return;
     }
@@ -343,6 +385,7 @@
     pay.addEventListener('click', () => openRecordPayment(target, member));
     const renew = document.createElement('button'); renew.type = 'button'; renew.textContent = 'Renew Membership'; renew.disabled = !hasPermission('memberships.manage'); renew.addEventListener('click', openRenew);
     const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'ghost'; edit.textContent = 'Edit Member'; edit.disabled = !hasPermission('members.manage'); edit.addEventListener('click', openEdit);
+    const photo = document.createElement('button'); photo.type = 'button'; photo.className = 'ghost'; photo.textContent = 'Change photo'; photo.disabled = !hasPermission('members.manage'); photo.addEventListener('click', () => changeProfilePhoto(member, photo));
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'customerAccessToggle'; toggle.className = 'ghost'; toggle.textContent = member.status === 'active' ? 'Disable account' : 'Enable account'; toggle.disabled = !hasPermission('members.manage'); toggle.addEventListener('click', () => toggleStatus(toggle));
     const receipt = document.createElement('button'); receipt.type = 'button'; receipt.className = 'whatsapp-action'; receipt.textContent = 'WhatsApp Receipt';
     receipt.title = 'Uses this member’s saved mobile number and opens their WhatsApp chat directly.';
@@ -354,7 +397,8 @@
     });
     if (hasPermission('payments.record')) actions.appendChild(pay);
     if (hasPermission('payments.read')) actions.appendChild(receipt);
-    actions.append(renew, edit, toggle); body.appendChild(actions);
+    actions.append(renew, edit, photo, toggle); body.appendChild(actions);
+    renderF09Setup(body, member);
 
     window.GravityBiometricAdmin?.renderPersonAttendance?.(body, member);
     renderMembershipHistory(body, allMemberships());

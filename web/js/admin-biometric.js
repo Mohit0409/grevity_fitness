@@ -562,6 +562,17 @@
     }
   }
 
+  async function focusMappingForPerson(person) {
+    if (!person?.id || !hasPermission('biometric.manage')) return;
+    await renderDeviceWorkspace();
+    const search = $('mappingPersonSearch');
+    if (search) search.value = person.displayName || person.phone || '';
+    await searchPeople();
+    const select = $('mappingPerson');
+    if (select && Array.from(select.options).some((option) => option.value === person.id)) select.value = person.id;
+    $('mappingDeviceUserId')?.focus();
+  }
+
   function wire() {
     $('newBiometricDevice')?.addEventListener('click', () => openDeviceDialog());
     $('refreshBiometricDevices')?.addEventListener('click', () => renderDeviceWorkspace());
@@ -587,6 +598,7 @@
     renderAttendanceWorkspace,
     renderDeviceWorkspace,
     renderPersonAttendance,
+    focusMappingForPerson,
   };
 
   wire();
