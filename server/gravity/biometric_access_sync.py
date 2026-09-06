@@ -280,9 +280,43 @@ class BiometricAccessSyncService:
                 (device_id,),
             ).fetchall()
             desired_pins = {str(row["device_user_id"]) for row in desired_rows}
+            force_batch = bool(
+                not self._simulator_device(device)
+                and self.settings is not None
+                and self.settings.biometric_adms_real_outbound_enabled
+                and self.settings.biometric_adms_batch_outbound_enabled
+                and self.outbound_device_allowed(device)
+            )
+            batch_pins = set(self.settings.biometric_adms_real_outbound_pins) if force_batch else set()
+            if force_batch:
+                open_rows = connection.execute(
+                    "SELECT device_user_id FROM biometric_access_commands WHERE device_id=? "
+                    "AND state IN ('pending','delivered') ORDER BY rowid",
+                    (device_id,),
+                ).fetchall()
+                if open_rows:
+                    raise ValueError("Stage 3 batch reconcile requires zero open F09 commands")
+                missing = batch_pins - desired_pins
+                if missing:
+                    raise ValueError("Stage 3 batch allowlist contains PIN without desired access state")
             for desired in desired_rows:
                 checked += 1
-                reported = self._reported_user(connection, device_id, str(desired["device_user_id"]))
+                pin = str(desired["device_user_id"])
+                if force_batch and pin in batch_pins:
+                    payload = {
+                        "device_id": device_id,
+                        "person_id": desired["person_id"],
+                        "device_user_id": desired["device_user_id"],
+                        "display_name": desired["display_name"],
+                        "enabled": bool(desired["enabled"]),
+                        "valid_from": desired["valid_from"],
+                        "valid_until": desired["valid_until"],
+                    }
+                    if not self._queue(connection, device, payload):
+                        raise RuntimeError("Stage 3 batch target did not queue deterministically")
+                    queued += 1
+                    continue
+                reported = self._reported_user(connection, device_id, pin)
                 if self._reported_matches(desired, reported):
                     if self._latest_stage(connection, device_id, str(desired["device_user_id"])) != "device_confirmed":
                         self._audit(
@@ -319,6 +353,7 @@ class BiometricAccessSyncService:
                 target_type="biometric_device", target_id=device_id,
                 metadata={"checked": checked, "commandsQueued": queued,
                           "openCommands": open_commands, "unmanagedReported": unmanaged,
+                          "forcedBatch": force_batch, "batchTargets": len(batch_pins),
                           "simulatorOnly": self._simulator_device(device)},
             )
             connection.commit()

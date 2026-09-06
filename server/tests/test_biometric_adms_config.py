@@ -16,6 +16,7 @@ class BiometricAdmsConfigTests(unittest.TestCase):
         self.assertEqual(settings.biometric_adms_port, 8088)
         self.assertEqual(settings.biometric_adms_allowed_ips, ())
         self.assertFalse(settings.biometric_adms_real_outbound_enabled)
+        self.assertFalse(settings.biometric_adms_batch_outbound_enabled)
         self.assertEqual(settings.biometric_adms_real_outbound_serials, ())
         self.assertEqual(settings.biometric_adms_real_outbound_pins, ())
 
@@ -66,6 +67,35 @@ class BiometricAdmsConfigTests(unittest.TestCase):
         })
         self.assertEqual(armed.biometric_adms_real_outbound_serials, ("NYU7251400254",))
         self.assertEqual(armed.biometric_adms_real_outbound_pins, ("299",))
+
+    def test_stage3_batch_outbound_is_explicit_and_capped(self) -> None:
+        base = {
+            "SECRET_KEY": SECRET,
+            "GRAVITY_BIOMETRIC_ADMS_ENABLED": "true",
+            "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED": "true",
+            "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS": "NYU7251400254",
+        }
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={**base,
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299,300",
+            })
+        armed = Settings.load(root_dir=ROOT, environ={**base,
+            "GRAVITY_BIOMETRIC_ADMS_BATCH_OUTBOUND_ENABLED": "true",
+            "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299,300,301",
+        })
+        self.assertTrue(armed.biometric_adms_batch_outbound_enabled)
+        self.assertEqual(armed.biometric_adms_real_outbound_pins, ("299", "300", "301"))
+        too_many = ",".join(str(value) for value in range(1, 52))
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={**base,
+                "GRAVITY_BIOMETRIC_ADMS_BATCH_OUTBOUND_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": too_many,
+            })
+        with self.assertRaises(ValueError):
+            Settings.load(root_dir=ROOT, environ={**base,
+                "GRAVITY_BIOMETRIC_ADMS_BATCH_OUTBOUND_ENABLED": "true",
+                "GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_PINS": "299,299",
+            })
 
     def test_production_lan_listener_requires_source_ip_allowlist(self) -> None:
         with TemporaryDirectory() as temporary:

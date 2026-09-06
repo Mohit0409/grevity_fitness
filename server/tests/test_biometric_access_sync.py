@@ -191,6 +191,67 @@ class BiometricAccessSyncTests(unittest.TestCase):
         self.assertFalse(json.loads(desired["detail_json"])["simulatorOnly"])
         self.assertTrue(audits)
         self.assertTrue(all(not json.loads(row["metadata_json"])["simulatorOnly"] for row in audits))
+    def test_stage3_batch_queues_only_allowlisted_real_pins(self) -> None:
+        device = self.create_device("NYU7251400254")
+        armed_settings = replace(
+            self.settings,
+            biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_batch_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("107", "108"),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        for suffix, pin in (("27", "107"), ("28", "108"), ("29", "109")):
+            member = self.create_member(suffix)
+            armed.create_mapping(
+                {"deviceId": device["id"], "deviceUserId": pin, "personId": member["id"]},
+                actor_admin_user_id="admin-1",
+            )
+        with self.database.session() as connection:
+            rows = connection.execute(
+                "SELECT device_user_id,state FROM biometric_access_commands WHERE device_id=? ORDER BY device_user_id",
+                (device["id"],),
+            ).fetchall()
+        self.assertEqual([(row["device_user_id"], row["state"]) for row in rows], [("107", "pending"), ("108", "pending")])
+
+    def test_stage3_force_reconcile_queues_enabled_and_disabled_batch_targets(self) -> None:
+        device = self.create_device("NYU7251400254")
+        member_enabled = self.create_member("30")
+        member_disabled = self.create_member("31")
+        self.map_member(device, member_enabled, "107")
+        self.map_member(device, member_disabled, "108")
+        self.software.update_customer(
+            member_disabled["id"], {"status": "disabled"}, actor_admin_user_id="admin-1"
+        )
+        self.biometric.refresh_person_access(member_disabled["id"], actor_admin_user_id="admin-1")
+        with self.database.session() as connection:
+            self.assertEqual(
+                connection.execute("SELECT COUNT(*) FROM biometric_access_commands").fetchone()[0], 0
+            )
+        armed_settings = replace(
+            self.settings,
+            biometric_adms_enabled=True,
+            biometric_adms_real_outbound_enabled=True,
+            biometric_adms_batch_outbound_enabled=True,
+            biometric_adms_real_outbound_serials=("NYU7251400254",),
+            biometric_adms_real_outbound_pins=("107", "108"),
+        )
+        armed = BiometricService(self.database, armed_settings, self.admin, clock=self.clock)
+        result = armed.reconcile_device_access(device["id"], actor_admin_user_id="admin-1")
+        self.assertEqual(result["commandsQueued"], 2)
+        with self.database.session() as connection:
+            rows = connection.execute(
+                "SELECT device_user_id,action,state FROM biometric_access_commands WHERE device_id=? ORDER BY device_user_id",
+                (device["id"],),
+            ).fetchall()
+        self.assertEqual(
+            [(row["device_user_id"], row["action"], row["state"]) for row in rows],
+            [("107", "upsert_user", "pending"), ("108", "disable_user", "pending")],
+        )
+        with self.assertRaisesRegex(ValueError, "zero open F09 commands"):
+            armed.reconcile_device_access(device["id"], actor_admin_user_id="admin-1")
+
     def test_reconcile_leaves_unmanaged_reported_user_untouched(self) -> None:
         device = self.create_device("SIM-F09-RECON")
         member = self.create_member("23")

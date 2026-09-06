@@ -217,7 +217,8 @@ def main() -> int:
                 bound_host, bound_port = adms_server.server_address[:2]
                 print(f"Gravity F09 ADMS listening on http://{bound_host}:{bound_port}")
                 outbound_state = (
-                    f"ARMED (targets={len(settings.biometric_adms_real_outbound_pins)})"
+                    f"ARMED ({'batch' if settings.biometric_adms_batch_outbound_enabled else 'single'}, "
+                    f"targets={len(settings.biometric_adms_real_outbound_pins)})"
                     if settings.biometric_adms_real_outbound_enabled else "disabled"
                 )
                 print("Gravity F09 real outbound: " + outbound_state)

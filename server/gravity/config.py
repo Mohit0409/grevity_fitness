@@ -11,6 +11,7 @@ import re
 
 GSTIN_PATTERN = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 CONTROLLED_F09_SERIAL = "NYU7251400254"
+MAX_CONTROLLED_F09_BATCH_PINS = 50
 
 
 def _load_dotenv(path: Path, target: dict[str, str]) -> None:
@@ -119,6 +120,7 @@ class Settings:
     biometric_adms_port: int
     biometric_adms_allowed_ips: tuple[str, ...]
     biometric_adms_real_outbound_enabled: bool
+    biometric_adms_batch_outbound_enabled: bool
     biometric_adms_real_outbound_serials: tuple[str, ...]
     biometric_adms_real_outbound_pins: tuple[str, ...]
 
@@ -199,6 +201,9 @@ class Settings:
         biometric_adms_real_outbound_enabled = _boolean(
             values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_ENABLED"), False
         )
+        biometric_adms_batch_outbound_enabled = _boolean(
+            values.get("GRAVITY_BIOMETRIC_ADMS_BATCH_OUTBOUND_ENABLED"), False
+        )
         biometric_adms_real_outbound_serials = tuple(
             value.strip() for value in values.get("GRAVITY_BIOMETRIC_ADMS_REAL_OUTBOUND_SERIALS", "").split(",") if value.strip()
         )
@@ -215,8 +220,16 @@ class Settings:
             raise ValueError("Real F09 outbound requires GRAVITY_BIOMETRIC_ADMS_ENABLED=true")
         if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_serials) != 1:
             raise ValueError("Controlled real F09 outbound requires exactly one allowed serial")
-        if biometric_adms_real_outbound_enabled and len(biometric_adms_real_outbound_pins) != 1:
-            raise ValueError("Controlled real F09 outbound requires exactly one allowed user ID")
+        if biometric_adms_real_outbound_enabled:
+            if len(set(biometric_adms_real_outbound_pins)) != len(biometric_adms_real_outbound_pins):
+                raise ValueError("Controlled real F09 outbound PIN allowlist must not contain duplicates")
+            if biometric_adms_batch_outbound_enabled:
+                if not 1 <= len(biometric_adms_real_outbound_pins) <= MAX_CONTROLLED_F09_BATCH_PINS:
+                    raise ValueError(
+                        f"Controlled F09 batch outbound requires 1-{MAX_CONTROLLED_F09_BATCH_PINS} allowed user IDs"
+                    )
+            elif len(biometric_adms_real_outbound_pins) != 1:
+                raise ValueError("Controlled real F09 outbound requires exactly one allowed user ID")
         if biometric_adms_real_outbound_enabled and biometric_adms_real_outbound_serials != (CONTROLLED_F09_SERIAL,):
             raise ValueError(f"Controlled real F09 outbound is restricted to serial {CONTROLLED_F09_SERIAL}")
 
@@ -296,6 +309,7 @@ class Settings:
             biometric_adms_port=biometric_adms_port,
             biometric_adms_allowed_ips=biometric_adms_allowed_ips,
             biometric_adms_real_outbound_enabled=biometric_adms_real_outbound_enabled,
+            biometric_adms_batch_outbound_enabled=biometric_adms_batch_outbound_enabled,
             biometric_adms_real_outbound_serials=biometric_adms_real_outbound_serials,
             biometric_adms_real_outbound_pins=biometric_adms_real_outbound_pins,
         )
@@ -322,8 +336,14 @@ class Settings:
                 raise RuntimeError("LAN F09 ADMS requires GRAVITY_BIOMETRIC_ADMS_ALLOWED_IPS")
             if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_serials) != 1:
                 raise RuntimeError("Controlled real F09 outbound requires exactly one allowed serial")
-            if self.biometric_adms_real_outbound_enabled and len(self.biometric_adms_real_outbound_pins) != 1:
-                raise RuntimeError("Controlled real F09 outbound requires exactly one allowed user ID")
+            if self.biometric_adms_real_outbound_enabled:
+                if self.biometric_adms_batch_outbound_enabled:
+                    if not 1 <= len(self.biometric_adms_real_outbound_pins) <= MAX_CONTROLLED_F09_BATCH_PINS:
+                        raise RuntimeError(
+                            f"Controlled F09 batch outbound requires 1-{MAX_CONTROLLED_F09_BATCH_PINS} allowed user IDs"
+                        )
+                elif len(self.biometric_adms_real_outbound_pins) != 1:
+                    raise RuntimeError("Controlled real F09 outbound requires exactly one allowed user ID")
             if self.biometric_adms_real_outbound_enabled and self.biometric_adms_real_outbound_serials != (CONTROLLED_F09_SERIAL,):
                 raise RuntimeError(f"Controlled real F09 outbound is restricted to serial {CONTROLLED_F09_SERIAL}")
 
