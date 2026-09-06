@@ -29,6 +29,7 @@ from .canary import run_provider_canaries
 from .cutover import CutoverVerifier
 from .launch import LaunchGate
 from .smoke import run_smoke
+from .stage3_batch import queue_armed_batch
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -205,6 +206,9 @@ def main() -> int:
     logger.info("server_started", extra={"event_data": {"host": host, "port": port}})
     try:
         with RuntimeLease(settings):
+            batch_result = queue_armed_batch(server.database, server.biometric_service, settings)
+            if batch_result is not None:
+                print(f"Gravity F09 Stage 3 batch queued: {batch_result['commandsQueued']} targets")
             if adms_enabled:
                 bridge = GravityBiometricAdmsBridge(server.biometric_service)
                 adms_server = create_adms_server(bridge, host=adms_host, port=adms_port)
