@@ -70,8 +70,8 @@ def queue_armed_batch(database: Database, biometric_service, settings: Settings)
     result = biometric_service.reconcile_device_access(
         str(devices[0]["id"]), actor_admin_user_id=str(owner["id"])
     )
-    if int(result.get("commandsQueued", -1)) != len(pins) or int(result.get("openCommands", -1)) != 0:
-        raise RuntimeError("Stage 3 batch reconcile did not queue the exact allowlisted batch")
+    if int(result.get("commandsQueued", -1)) != len(pins):
+        raise RuntimeError("Stage 3 batch reconcile did not queue every allowlisted target")
     with database.session() as connection:
         rows = connection.execute(
             "SELECT device_user_id FROM biometric_access_commands WHERE state IN ('pending','delivered') ORDER BY rowid"

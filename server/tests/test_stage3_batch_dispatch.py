@@ -101,6 +101,18 @@ class Stage3BatchDispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "already been consumed"):
                 queue_armed_batch(self.database, self.biometric, self.armed_settings)
 
+    def test_out_of_batch_mismatch_does_not_abort_exact_batch(self) -> None:
+        with self.database.session() as c:
+            c.execute("INSERT INTO customers(id,display_name,person_type,status,created_at,updated_at) VALUES (?,?,?,?,?,?)", ("p203", "Person 203", "staff", "active", 1, 1))
+            c.execute("INSERT INTO biometric_access_desired(device_id,person_id,device_user_id,display_name,enabled,valid_from,valid_until,updated_at) VALUES (?,?,?,?,?,?,?,?)", ("f09", "p203", "203", "Person 203", 1, None, None, 1))
+            c.commit()
+        with self.env("c" * 32):
+            result = queue_armed_batch(self.database, self.biometric, self.armed_settings)
+        self.assertEqual(result, {"targets": 2, "commandsQueued": 2})
+        with self.database.session() as c:
+            rows = c.execute("SELECT device_user_id FROM biometric_access_commands WHERE state IN ('pending','delivered') ORDER BY rowid").fetchall()
+        self.assertEqual({str(row[0]) for row in rows}, {"201", "202"})
+
     def test_open_commands_block_new_batch_before_token_consumption(self) -> None:
         with self.env("a" * 32):
             queue_armed_batch(self.database, self.biometric, self.armed_settings)
