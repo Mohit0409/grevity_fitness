@@ -339,7 +339,11 @@
       return terms.filter(Boolean).join(' ').toLowerCase().includes(query);
     });
     const accessOn = state.mappings.filter((item) => state.accessSync.find((row) => row.deviceId === item.deviceId && row.deviceUserId === item.deviceUserId)?.desiredEnabled).length;
-    if ($('biometricMappingSummary')) $('biometricMappingSummary').textContent = `${visible.length} shown · ${state.mappings.length} linked · ${accessOn} door access ON · ${Math.max(0, state.mappings.length - accessOn)} OFF`;
+    const needsSync = state.mappings.filter((item) => {
+      const sync = state.accessSync.find((row) => row.deviceId === item.deviceId && row.deviceUserId === item.deviceUserId);
+      return sync && !sync.currentAccessAcked;
+    }).length;
+    if ($('biometricMappingSummary')) $('biometricMappingSummary').textContent = `${visible.length} shown · ${state.mappings.length} linked · ${accessOn} access ON target · ${needsSync} need F09 sync`;
     for (const item of visible) {
       const row = document.createElement('article');
       row.className = 'biometric-list-row';
@@ -348,8 +352,16 @@
       strong.textContent = item.person?.displayName || item.personId || 'Person';
       const small = document.createElement('small');
       const syncState = state.accessSync.find((sync) => sync.deviceId === item.deviceId && sync.deviceUserId === item.deviceUserId);
-      const syncLabel = String(syncState?.latestStage || syncState?.command?.state || 'desired').replaceAll('_', ' ');
-      small.textContent = `${item.person?.personType || '--'} · F09 PIN ${item.deviceUserId} · Door access ${syncState?.desiredEnabled ? 'ON' : 'OFF'}${syncState ? ` · ${syncLabel}` : ''}`;
+      const command = syncState?.command || null;
+      let syncLabel = 'F09 status unavailable';
+      if (syncState?.currentAccessAcked) syncLabel = 'F09 ACK received';
+      else if (syncState?.commandCurrent && ['pending', 'delivered'].includes(command?.state)) syncLabel = 'F09 update pending';
+      else if (syncState?.commandCurrent && command?.state === 'failed') syncLabel = 'F09 update failed';
+      else if (syncState) syncLabel = 'F09 sync needed';
+      const doorLabel = syncState?.desiredEnabled
+        ? (syncState?.currentAccessAcked ? 'ON' : 'ON target')
+        : (syncState?.currentAccessAcked ? 'OFF' : 'OFF target');
+      small.textContent = `${item.person?.personType || '--'} · F09 PIN ${item.deviceUserId} · Door access ${doorLabel} · ${syncLabel}`;
       text.append(strong, small);
       row.append(text);
       if (showRepair && hasPermission('biometric.manage')) {

@@ -127,3 +127,34 @@ class RealOperationalEnrollmentTests(MemberAutoF09Tests):
   cid=int(wire.split(':',2)[1]); status,body=self.bridge.handle(parse_adms_request('POST',f"/iclock/devicecmd?SN={self.device['deviceSerial']}",f'ID={cid}&Return=1&CMD=DATA DELETE'))
   self.assertEqual((status,body),(200,'OK')); code,wire=self.poll(); self.assertEqual(wire,'OK')
   self.clock.value += 301; code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('DATA DELETE userauthorize Pin=705',wire); self.assertNotIn('DATA DELETE user ',wire)
+ def test_renew_refresh_is_person_scoped_and_queues_reenable(self):
+  target=self.member('21'); self._registered_mapping(target,'706',True); self.clock.value += 40*86400
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('DATA DELETE userauthorize Pin=706',wire); self.assertEqual(self.ack(wire),(200,'OK'))
+  other=self.member('22'); self._registered_mapping(other,'707',False)
+  renewed=self.software.renew_membership(target['id'],{'planId':'plan-basic-monthly','amountPaidPaise':0,'paymentMethod':'cash'},actor_admin_user_id='admin-1')
+  self.assertEqual(renewed['membership']['status'],'active')
+  summary=self.bio.refresh_person_access(target['id'],actor_admin_user_id='admin-1')
+  self.assertEqual((summary['checked'],summary['changed'],summary['commandsQueued']),(1,1,1))
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT enabled FROM biometric_access_desired WHERE device_user_id='706'").fetchone()[0],1)
+   self.assertEqual(c.execute("SELECT enabled FROM biometric_access_desired WHERE device_user_id='707'").fetchone()[0],0)
+   rows=c.execute("SELECT device_user_id,action,state FROM biometric_access_commands WHERE state='pending'").fetchall(); self.assertEqual([tuple(r) for r in rows],[('706','upsert_user','pending')])
+  sync=next(row for row in self.bio.access_sync_status(device_id=self.device['id']) if row['deviceUserId']=='706')
+  self.assertTrue(sync['commandCurrent']); self.assertFalse(sync['currentAccessAcked'])
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('Pin=706',wire); self.assertNotIn('Pin=707',wire); self.assertIn('DATA UPDATE userauthorize',wire)
+  self.assertEqual(self.ack(wire),(200,'OK'))
+  sync=next(row for row in self.bio.access_sync_status(device_id=self.device['id']) if row['deviceUserId']=='706')
+  self.assertTrue(sync['commandCurrent']); self.assertTrue(sync['currentAccessAcked'])
+ def test_renew_refresh_defers_when_f09_stale_then_lifecycle_retries(self):
+  target=self.member('23'); self._registered_mapping(target,'708',True); self.clock.value += 40*86400
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('DATA DELETE userauthorize Pin=708',wire); self.assertEqual(self.ack(wire),(200,'OK'))
+  renewed=self.software.renew_membership(target['id'],{'planId':'plan-basic-monthly','amountPaidPaise':0,'paymentMethod':'cash'},actor_admin_user_id='admin-1')
+  self.assertEqual(renewed['membership']['status'],'active')
+  with self.db.session() as c:
+   c.execute("UPDATE biometric_devices SET status='online',last_seen_at=? WHERE id=?",(self.clock.value-121,self.device['id'])); c.commit()
+  summary=self.bio.refresh_person_access(target['id'],actor_admin_user_id='admin-1')
+  self.assertEqual((summary['checked'],summary['changed'],summary['commandsQueued']),(1,0,0))
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT enabled FROM biometric_access_desired WHERE device_user_id='708'").fetchone()[0],0)
+   self.assertEqual(c.execute("SELECT count(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0],0)
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('Pin=708',wire); self.assertIn('DATA UPDATE userauthorize',wire); self.assertNotIn('DATA DELETE',wire)

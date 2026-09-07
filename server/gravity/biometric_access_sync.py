@@ -258,22 +258,64 @@ class BiometricAccessSyncService:
         return AccessRefreshSummary(checked, changed, queued)
 
     def refresh_person(self, person_id: str, *, actor_admin_user_id: str) -> AccessRefreshSummary:
+        checked = changed = queued = deferred = 0
         with self.database.session() as connection:
-            device_ids = [
-                str(row[0]) for row in connection.execute(
-                    "SELECT DISTINCT device_id FROM biometric_person_mappings WHERE person_id=? AND enabled=1",
-                    (person_id,),
-                ).fetchall()
-            ]
-        total = AccessRefreshSummary(0, 0, 0)
-        for device_id in device_ids:
-            item = self.refresh_device(device_id, actor_admin_user_id=actor_admin_user_id)
-            total = AccessRefreshSummary(
-                total.checked + item.checked,
-                total.changed + item.changed,
-                total.commands_queued + item.commands_queued,
+            connection.execute("BEGIN IMMEDIATE")
+            mappings = connection.execute(
+                "SELECT * FROM biometric_person_mappings WHERE person_id=? AND enabled=1 ORDER BY created_at,device_user_id",
+                (person_id,),
+            ).fetchall()
+            for mapping in mappings:
+                checked += 1
+                device = self._device(connection, str(mapping["device_id"]))
+                desired = self._desired_for_mapping(connection, mapping)
+                previous = connection.execute(
+                    "SELECT person_id,display_name,enabled,valid_from,valid_until FROM biometric_access_desired "
+                    "WHERE device_id=? AND device_user_id=?",
+                    (device["id"], desired["device_user_id"]),
+                ).fetchone()
+                differs = (
+                    previous is None
+                    or previous["person_id"] != desired["person_id"]
+                    or previous["display_name"] != desired["display_name"]
+                    or bool(previous["enabled"]) != bool(desired["enabled"])
+                    or previous["valid_from"] != desired.get("valid_from")
+                    or previous["valid_until"] != desired["valid_until"]
+                )
+                operational_f09 = bool(
+                    differs
+                    and not self._simulator_device(device)
+                    and self.settings is not None
+                    and self.settings.biometric_adms_operational_outbound_enabled
+                    and device["connection_mode"] == "adms"
+                    and str(device["device_serial"] or "") == "NYU7251400254"
+                )
+                if operational_f09:
+                    try:
+                        self._allow_operational_pin(connection, str(device["id"]), str(desired["device_user_id"]))
+                    except RuntimeError as error:
+                        deferred += 1
+                        self._audit(
+                            connection, str(device["id"]), "operational_refresh_deferred",
+                            person_id=str(desired["person_id"]), device_user_id=str(desired["device_user_id"]),
+                            detail={"reason": str(error), "personScoped": True},
+                        )
+                        continue
+                did_change, did_queue = self._upsert_desired(connection, device, desired)
+                changed += 1 if did_change else 0
+                queued += 1 if did_queue else 0
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "biometric_access_refreshed",
+                target_type="customer", target_id=person_id,
+                metadata={"checked": checked, "changed": changed, "commandsQueued": queued,
+                          "deferred": deferred, "personScoped": True,
+                          "simulatorOnly": bool(mappings) and all(
+                              self._simulator_device(self._device(connection, str(item["device_id"])))
+                              for item in mappings
+                          )},
             )
-        return total
+            connection.commit()
+        return AccessRefreshSummary(checked, changed, queued)
     def disable_mapping(
         self,
         device_id: str,
@@ -735,11 +777,25 @@ class BiometricAccessSyncService:
             result = []
             for row in rows:
                 command = connection.execute(
-                    "SELECT id,action,state,attempts,return_code,created_at,completed_at FROM biometric_access_commands "
+                    "SELECT id,action,payload_json,state,attempts,return_code,created_at,completed_at FROM biometric_access_commands "
                     "WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 1",
                     (row["device_id"], row["device_user_id"]),
                 ).fetchone()
                 stage = self._latest_stage(connection, row["device_id"], row["device_user_id"])
+                expected_action = "upsert_user" if bool(row["enabled"]) else "disable_user"
+                expected_payload = self._payload_json({
+                    "pin": row["device_user_id"], "name": row["display_name"],
+                    "enabled": bool(row["enabled"]),
+                    "valid_from": row["valid_from"], "valid_until": row["valid_until"],
+                })
+                command_current = bool(command is not None and command["action"] == expected_action
+                                       and command["payload_json"] == expected_payload)
+                current_ack = bool(command_current and command["state"] == "acked"
+                                   and command["return_code"] is not None
+                                   and int(command["return_code"]) == 0)
+                safe_command = dict(command) if command is not None else None
+                if safe_command is not None:
+                    safe_command.pop("payload_json", None)
                 result.append({
                     "deviceId": row["device_id"], "deviceName": row["device_name"],
                     "deviceSerial": row["device_serial"], "deviceUserId": row["device_user_id"],
@@ -748,7 +804,8 @@ class BiometricAccessSyncService:
                     "validFrom": int(row["valid_from"]) if row["valid_from"] is not None else None,
                     "validUntil": int(row["valid_until"]) if row["valid_until"] is not None else None,
                     "latestStage": stage, "simulatorOnly": str(row["device_serial"] or "").startswith("SIM-"),
-                    "command": dict(command) if command is not None else None,
+                    "commandCurrent": command_current, "currentAccessAcked": current_ack,
+                    "command": safe_command,
                 })
         return result
 
