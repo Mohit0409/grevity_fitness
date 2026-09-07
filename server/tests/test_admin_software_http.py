@@ -273,6 +273,17 @@ class AdminSoftwareHttpTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(fees["pendingFeesTotalPaise"], 70000)
             self.assertEqual(len(fees["rows"]), 1)
+            status, dashboard = request_json(base, "/api/admin/dashboard", headers=headers)
+            self.assertEqual(status, 200)
+            periods = dashboard["periods"]
+            status, activity = request_json(
+                base, f"/api/admin/payment-activity?startAt={periods['todayStart']}&endAt={periods['now']}", headers=headers
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(sum(item["amountPaise"] for item in activity["payments"]), dashboard["stats"]["paymentsReceivedTodayPaise"])
+            status, joined = request_json(base, f"/api/admin/customers?personType=member&joinedFrom={periods['monthStart']}", headers=headers)
+            self.assertEqual(status, 200)
+            self.assertIn(customer_id, [item["id"] for item in joined["customers"]])
 
             renewal_headers = {**headers, "Idempotency-Key": "renewal-http-key-0001"}
             renewal_body = {
@@ -414,6 +425,8 @@ class AdminSoftwareHttpTests(unittest.TestCase):
             status, denied = request_json(base, "/api/admin/fees", headers=trainer_headers)
             self.assertEqual((status, denied), (403, {"error": "admin_forbidden"}))
             status, denied = request_json(base, "/api/admin/payments", headers=trainer_headers)
+            self.assertEqual((status, denied), (403, {"error": "admin_forbidden"}))
+            status, denied = request_json(base, "/api/admin/payment-activity", headers=trainer_headers)
             self.assertEqual((status, denied), (403, {"error": "admin_forbidden"}))
             status, desk_fees = request_json(base, "/api/admin/fees", headers=desk_headers)
             self.assertEqual(status, 200)

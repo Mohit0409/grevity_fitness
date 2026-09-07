@@ -435,6 +435,7 @@ def _customers(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
             membership_status=params.get("membershipStatus", [""])[0],
             plan_id=params.get("planId", [""])[0],
             person_type=params.get("personType", [""])[0],
+            joined_from=params.get("joinedFrom", [None])[0],
             limit=params.get("limit", ["200"])[0],
         )
         if not _has_permission(session, "payments.read"):
@@ -561,6 +562,19 @@ def _payments(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
         customer_id=params.get("customerId", [None])[0],
         membership_id=params.get("membershipId", [None])[0],
         limit=params.get("limit", ["100"])[0],
+    )
+    return _json(handler, HTTPStatus.OK, {"payments": rows}, request_id, send_body)
+
+
+def _payment_activity(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "payments.read")
+    params = parse_qs(urlsplit(handler.path).query)
+    rows = handler.server.admin_software_service.payment_activity(
+        start_at=params.get("startAt", [None])[0], end_at=params.get("endAt", [None])[0],
+        limit=params.get("limit", ["300"])[0],
     )
     return _json(handler, HTTPStatus.OK, {"payments": rows}, request_id, send_body)
 
@@ -1095,6 +1109,10 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
         if path == "/api/admin/payments":
             if handler.command in {"GET", "HEAD"}:
                 return _payments(handler, request_id, send_body)
+            return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
+        if path == "/api/admin/payment-activity":
+            if handler.command in {"GET", "HEAD"}:
+                return _payment_activity(handler, request_id, send_body)
             return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
         if path == "/api/admin/fees":
             if handler.command in {"GET", "HEAD"}:

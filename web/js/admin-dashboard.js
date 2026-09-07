@@ -95,23 +95,23 @@
     const items = [
       stat('Total Members', String(stats.totalCustomers ?? 0), '', () => openPeople('member')),
       stat('Staff', String(stats.totalStaff ?? 0), '', () => openPeople('staff')),
-      stat('Active Members', String(stats.activeMembers ?? 0), '', () => openPeople('member', 'active')),
+      stat('Active Members', String(stats.activeMembers ?? 0), '', () => openPeople('member', 'active', { customerStatus: 'active' })),
       stat('Expiring Today', String((state.dashboard?.expiring?.today || []).length), '', () => openFollowups('today')),
       stat('Expiring Soon', String(stats.expiringSoon ?? 0), 'Next 7 days', () => openFollowups('next7')),
       stat('Expired Members', String(stats.expiredMembers ?? 0), '', () => openFollowups('expired')),
-      stat('New Members This Month', String(stats.newCustomersThisMonth ?? 0), '', () => openPeople('member')),
+      stat('New Members This Month', String(stats.newCustomersThisMonth ?? 0), '', () => openPeople('member', '', { joinedFrom: state.dashboard?.periods?.monthStart })),
     ];
     if (hasPermission('payments.read')) items.push(
       stat('Pending Fees', moneyPaise(stats.pendingFeesTotalPaise), '', () => openFees('pending')),
-      stat('Payments Today', moneyPaise(stats.paymentsReceivedTodayPaise), '', () => openFees('all')),
-      stat('Payments This Month', moneyPaise(stats.paymentsReceivedThisMonthPaise), '', () => openFees('all')),
+      stat('Payments Today', moneyPaise(stats.paymentsReceivedTodayPaise), '', () => openPaymentActivity('today')),
+      stat('Payments This Month', moneyPaise(stats.paymentsReceivedThisMonthPaise), '', () => openPaymentActivity('month')),
     );
     root.append(...items);
   }
 
-  async function openPeople(personType, membershipStatus = '') {
+  async function openPeople(personType, membershipStatus = '', options = {}) {
     await core()?.openView('members');
-    await window.GravityCustomerAdmin?.setDirectoryFilters?.({ personType, membershipStatus });
+    await window.GravityCustomerAdmin?.setDirectoryFilters?.({ personType, membershipStatus, ...options });
   }
 
   async function openFollowups(filter) {
@@ -122,6 +122,14 @@
   async function openFees(balance) {
     await core()?.openView('fees');
     await window.GravityPaymentAdmin?.setBalance?.(balance);
+  }
+
+  async function openPaymentActivity(period) {
+    const periods = state.dashboard?.periods || {};
+    const startAt = period === 'today' ? periods.todayStart : periods.monthStart;
+    const endAt = periods.now;
+    await core()?.openView('fees');
+    await window.GravityPaymentAdmin?.setPaymentPeriod?.({ period, startAt, endAt });
   }
 
   function expiringRows(groups = {}) {

@@ -870,6 +870,9 @@ test('admin notifications handle all providers blocked, empty data and API failu
 async function mockAdminSoftware(page, options = {}) {
   const now = Math.floor(Date.now() / 1000);
   const day = 86400;
+  const current = new Date(now * 1000);
+  const dayStart = Math.floor(new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime() / 1000);
+  const monthStart = Math.floor(new Date(current.getFullYear(), current.getMonth(), 1).getTime() / 1000);
   const admin = options.admin || { id: 'owner-ui-test', username: 'owner', role: 'owner', permissions: ['*'] };
   const authState = { authenticated: !options.startUnauthenticated };
   const plans = [
@@ -879,7 +882,7 @@ async function mockAdminSoftware(page, options = {}) {
   ];
   const customers = [
     { id: 'cust-asha', displayName: 'Asha Sharma', phone: '+919876543210', phoneVerified: true, email: 'asha@example.com', status: 'active', personType: 'member', joinedAt: now - 200 * day, designation: null, note: null, createdAt: now - 200 * day, lastLoginAt: now - 3600 },
-    { id: 'cust-ravi', displayName: 'Ravi Patel', phone: '+919812345678', phoneVerified: true, email: null, status: 'active', personType: 'member', joinedAt: now - 20 * day, designation: null, note: null, createdAt: now - 20 * day, lastLoginAt: null },
+    { id: 'cust-ravi', displayName: 'Ravi Patel', phone: '+919812345678', phoneVerified: true, email: null, status: 'active', personType: 'member', joinedAt: now - 2 * day, designation: null, note: null, createdAt: now - 2 * day, lastLoginAt: null },
     { id: 'cust-disabled', displayName: 'Disabled Member', phone: '+919800001111', phoneVerified: false, email: null, status: 'disabled', personType: 'member', joinedAt: now - 300 * day, designation: null, note: null, createdAt: now - 300 * day, lastLoginAt: null },
     { id: 'staff-asha', displayName: 'Asha Trainer', phone: '+919800002222', phoneVerified: false, email: null, status: 'active', personType: 'staff', joinedAt: now - 400 * day, designation: 'personal_trainer', note: 'Evening shift', createdAt: now - 400 * day, lastLoginAt: null },
   ];
@@ -897,7 +900,7 @@ async function mockAdminSoftware(page, options = {}) {
     'staff-asha': [],
   };
   const payments = [
-    { id: 'pay-asha-1', membershipId: 'mem-asha-live', membershipNumber: 'GF-2026-ASHA', customerId: 'cust-asha', customerName: 'Asha Sharma', amountPaise: 50000, currency: 'INR', method: 'upi', note: 'Opening payment', paidAt: now - day, status: 'recorded' },
+    { id: 'pay-asha-1', membershipId: 'mem-asha-live', membershipNumber: 'GF-2026-ASHA', customerId: 'cust-asha', customerName: 'Asha Sharma', amountPaise: 50000, currency: 'INR', method: 'upi', note: 'Opening payment', paidAt: Math.floor((dayStart + now) / 2), status: 'recorded' },
     { id: 'pay-ravi-1', membershipId: 'mem-ravi-live', membershipNumber: 'GF-2026-RAVI', customerId: 'cust-ravi', customerName: 'Ravi Patel', amountPaise: 120000, currency: 'INR', method: 'cash', note: null, paidAt: now - 2 * day, status: 'recorded' },
   ];
   const notifications = [
@@ -988,10 +991,11 @@ async function mockAdminSoftware(page, options = {}) {
         expiringSoon: ['today', 'tomorrow', 'threeDays', 'sevenDays'].flatMap((key) => expiring[key]).length,
         expiredMembers: customers.filter((customer) => customer.personType === 'member' && (memberships[customer.id] || []).some((m) => m.status === 'expired') && !(memberships[customer.id] || []).some((m) => ['active', 'scheduled'].includes(m.status))).length,
         pendingFeesTotalPaise: pending.reduce((sum, item) => sum + Number(item.membership.payment?.pendingPaise || 0), 0),
-        newCustomersThisMonth: customers.filter((customer) => customer.personType === 'member' && customer.joinedAt >= now - 31 * day).length,
-        paymentsReceivedTodayPaise: payments.filter((item) => item.paidAt >= now - day).reduce((sum, item) => sum + item.amountPaise, 0),
-        paymentsReceivedThisMonthPaise: payments.filter((item) => item.paidAt >= now - 31 * day).reduce((sum, item) => sum + item.amountPaise, 0),
+        newCustomersThisMonth: customers.filter((customer) => customer.personType === 'member' && customer.joinedAt >= monthStart).length,
+        paymentsReceivedTodayPaise: payments.filter((item) => item.paidAt >= dayStart && item.paidAt <= now).reduce((sum, item) => sum + item.amountPaise, 0),
+        paymentsReceivedThisMonthPaise: payments.filter((item) => item.paidAt >= monthStart && item.paidAt <= now).reduce((sum, item) => sum + item.amountPaise, 0),
       },
+      periods: { todayStart: dayStart, monthStart, now },
       expiring,
       pendingFees: pendingFees.slice(0, 12),
       recentPayments: [...payments].sort((a, b) => b.paidAt - a.paidAt).slice(0, 8),
@@ -1035,13 +1039,13 @@ async function mockAdminSoftware(page, options = {}) {
       if (paid > 0) { payment = { id: `pay-new-${createBodies.length}`, membershipId: membership.id, membershipNumber: membership.membershipNumber, customerId: id, customerName: customer.displayName, amountPaise: paid, currency: plan.currency, method: body.paymentMethod, note: body.note || null, paidAt: now, status: 'recorded' }; payments.unshift(payment); }
       return json(route, 201, { customer, membership, payment, paymentSummary: membership.payment });
     }
-    const params = new URL(route.request().url()).searchParams; const q = (params.get('q') || '').toLowerCase(); customerQueries.push(q); const status = params.get('status') || ''; const personType = params.get('personType') || ''; const membershipStatus = params.get('membershipStatus') || ''; const planId = params.get('planId') || '';
+    const params = new URL(route.request().url()).searchParams; const q = (params.get('q') || '').toLowerCase(); customerQueries.push(q); const status = params.get('status') || ''; const personType = params.get('personType') || ''; const membershipStatus = params.get('membershipStatus') || ''; const planId = params.get('planId') || ''; const joinedFrom = Number(params.get('joinedFrom') || 0);
     const delay = Number(customerDelays[q] || 0); if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     if (customerMode === 'error') return json(route, 503, { error: 'temporary_failure' });
     let rows = customers.filter((customer) => {
       const membershipNumbers = (memberships[customer.id] || []).map((item) => item.membershipNumber).join(' ');
       const searchable = `${customer.displayName} ${customer.phone || ''} ${customer.designation || ''} ${membershipNumbers}`.toLowerCase();
-      return (!q || searchable.includes(q)) && (!status || customer.status === status) && (!personType || customer.personType === personType);
+      return (!q || searchable.includes(q)) && (!status || customer.status === status) && (!personType || customer.personType === personType) && (!joinedFrom || customer.joinedAt >= joinedFrom);
     }).map(customerListItem);
     if (membershipStatus) rows = rows.filter((item) => (item.membership?.status || 'none') === membershipStatus);
     if (planId) rows = rows.filter((item) => item.membership?.planId === planId);
@@ -1105,6 +1109,11 @@ async function mockAdminSoftware(page, options = {}) {
   await page.route(/\/api\/admin\/payments(?:\?.*)?$/, (route) => {
     const params = new URL(route.request().url()).searchParams; const customerId = params.get('customerId'); const membershipId = params.get('membershipId');
     const rows = payments.filter((item) => (!customerId || item.customerId === customerId) && (!membershipId || item.membershipId === membershipId)); return json(route, 200, { payments: rows });
+  });
+  await page.route(/\/api\/admin\/payment-activity(?:\?.*)?$/, (route) => {
+    const params = new URL(route.request().url()).searchParams; const startAt = Number(params.get('startAt') || 0); const endAt = Number(params.get('endAt') || Number.MAX_SAFE_INTEGER);
+    const rows = payments.filter((item) => item.paidAt >= startAt && item.paidAt <= endAt).map((item) => ({ ...item, source: 'manual', planName: findMembership(item.membershipId)?.planName || '--' }));
+    return json(route, 200, { payments: rows });
   });
   await page.route(/\/api\/admin\/fees(?:\?.*)?$/, async (route) => {
     const params = new URL(route.request().url()).searchParams; const q = (params.get('q') || '').toLowerCase(); const balance = params.get('balance') || (params.get('pendingOnly') === '1' ? 'pending' : '');
@@ -1506,22 +1515,55 @@ test('staff records stay separate from memberships, fees, follow-ups and portal 
   expect(runtimeProblems).toEqual([]);
 });
 
-test('home stat cards open their matching operational filters', async ({ page }) => {
+test('home stat cards open only records matching the selected metric', async ({ page }) => {
   const runtimeProblems = watchRuntime(page);
   await mockAdminSoftware(page);
   await page.goto('/admin');
   await page.locator('#stats').getByRole('button', { name: /^Staff:/ }).click();
-  await expect(page.locator('#viewTitle')).toHaveText('People');
   await expect(page.locator('#personTypeFilter')).toHaveValue('staff');
   await expect(page.locator('#membersBody')).toContainText('Asha Trainer');
+  await expect(page.locator('#membersBody')).not.toContainText('Asha Sharma');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
+  await page.locator('#stats').getByRole('button', { name: /^Active Members:/ }).click();
+  await expect(page.locator('#personTypeFilter')).toHaveValue('member');
+  await expect(page.locator('#customerStatusFilter')).toHaveValue('active');
+  await expect(page.locator('#customerMembershipFilter')).toHaveValue('active');
+  await expect(page.locator('#membersBody')).not.toContainText('Disabled Member');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
+  await page.locator('#stats').getByRole('button', { name: /^New Members This Month:/ }).click();
+  await expect(page.locator('#peopleSearchStatus')).toContainText('joined this month');
+  await expect(page.locator('#membersBody')).toContainText('Ravi Patel');
+  await expect(page.locator('#membersBody')).not.toContainText('Asha Sharma');
+  await page.locator('#membershipsNav').click();
+  await page.locator('#membersNav').click();
+  await expect(page.locator('#peopleSearchStatus')).not.toContainText('joined this month');
+  await expect(page.locator('#membersBody')).toContainText('Asha Sharma');
+
   await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
   await page.locator('#stats').getByRole('button', { name: /^Expiring Soon:/ }).click();
-  await expect(page.locator('#viewTitle')).toHaveText('Follow-ups');
   await expect(page.locator('#followupFilter')).toHaveValue('next7');
+  await expect(page.locator('.followup-card')).toHaveCount(2);
+
   await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
   await page.locator('#stats').getByRole('button', { name: /^Pending Fees:/ }).click();
-  await expect(page.locator('#viewTitle')).toHaveText('Fees');
   await expect(page.locator('#feeBalanceFilter')).toHaveValue('pending');
+  await expect(page.locator('#feesPanel')).toBeVisible();
+  await expect(page.locator('#paymentActivityPanel')).toBeHidden();
+
+  await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
+  await page.locator('#stats').getByRole('button', { name: /^Payments Today:/ }).click();
+  await expect(page.locator('#paymentActivityPanel')).toBeVisible();
+  await expect(page.locator('#paymentActivityTitle')).toHaveText('Payments Today');
+  await expect(page.locator('#paymentActivityBody')).toContainText('Asha Sharma');
+  await expect(page.locator('#paymentActivityBody')).not.toContainText('Ravi Patel');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('dashboard'));
+  await page.locator('#stats').getByRole('button', { name: /^Payments This Month:/ }).click();
+  await expect(page.locator('#paymentActivityTitle')).toHaveText('Payments This Month');
+  await expect(page.locator('#paymentActivityBody')).toContainText('Asha Sharma');
+  await expect(page.locator('#paymentActivityBody')).toContainText('Ravi Patel');
   expect(runtimeProblems).toEqual([]);
 });
 

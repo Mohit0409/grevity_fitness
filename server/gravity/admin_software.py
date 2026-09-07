@@ -69,6 +69,18 @@ def _bounded_limit(value: object, default: int = 100) -> int:
         return default
 
 
+def _optional_epoch(value: object, field: str) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as error:
+        raise AdminSoftwareValidationError({field: "Invalid timestamp filter"}) from error
+    if result < 0:
+        raise AdminSoftwareValidationError({field: "Invalid timestamp filter"})
+    return result
+
+
 def _clean_idempotency_key(value: object) -> str | None:
     if value in (None, ""):
         return None
@@ -567,6 +579,33 @@ class AdminSoftwareService:
             for row in rows
         ]
 
+    def payment_activity(self, *, start_at: object = None, end_at: object = None, limit: int = 300) -> list[dict[str, object]]:
+        start = _optional_epoch(start_at, "startAt")
+        end = _optional_epoch(end_at, "endAt")
+        if start is not None and end is not None and start > end:
+            raise AdminSoftwareValidationError({"dateRange": "Payment start must be before payment end"})
+        with self.database.session() as connection:
+            rows = connection.execute(
+                "SELECT 'manual' AS source,p.id,p.membership_id AS membership_id,m.membership_number AS membership_number,"
+                "m.plan_name_snapshot AS plan_name,c.id AS customer_id,c.display_name AS display_name,p.amount_paise AS amount_paise,"
+                "p.currency AS currency,p.method AS method,p.paid_at AS paid_at "
+                "FROM membership_payments p JOIN memberships m ON m.id=p.membership_id JOIN customers c ON c.id=m.customer_id "
+                "WHERE p.status='recorded' AND (? IS NULL OR p.paid_at>=?) AND (? IS NULL OR p.paid_at<=?) "
+                "UNION ALL "
+                "SELECT 'gateway' AS source,pi.id,m.id AS membership_id,m.membership_number AS membership_number,"
+                "pi.plan_name_snapshot AS plan_name,c.id AS customer_id,c.display_name AS display_name,pi.amount_paise AS amount_paise,"
+                "pi.currency AS currency,'razorpay' AS method,pi.paid_at AS paid_at "
+                "FROM payment_intents pi JOIN customers c ON c.id=pi.customer_id "
+                "LEFT JOIN memberships m ON m.payment_reference=pi.id "
+                "WHERE pi.status='paid' AND pi.paid_at IS NOT NULL AND (? IS NULL OR pi.paid_at>=?) AND (? IS NULL OR pi.paid_at<=?) "
+                "ORDER BY 11 DESC,2 DESC LIMIT ?",
+                (start,start,end,end,start,start,end,end,_bounded_limit(limit,300)),
+            ).fetchall()
+        return [{"id":row["id"],"source":row["source"],"membershipId":row["membership_id"],
+                 "membershipNumber":row["membership_number"],"planName":row["plan_name"],"customerId":row["customer_id"],
+                 "customerName":row["display_name"],"amountPaise":int(row["amount_paise"]),"currency":row["currency"],
+                 "method":row["method"],"paidAt":int(row["paid_at"])} for row in rows]
+
     def customer_detail(self, customer_id: str) -> dict[str, object]:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -614,9 +653,11 @@ class AdminSoftwareService:
         membership_status: str = "",
         plan_id: str = "",
         person_type: str = "",
+        joined_from: object = None,
         limit: int = 200,
     ) -> list[dict[str, object]]:
         needle = query.strip().casefold()[:100]
+        joined_from_value = _optional_epoch(joined_from, "joinedFrom")
         if customer_status and customer_status not in CUSTOMER_STATUSES:
             raise AdminSoftwareValidationError({"status": "Invalid customer status filter"})
         allowed_membership = {"", "active", "scheduled", "expired", "cancelled", "none"}
@@ -637,6 +678,7 @@ class AdminSoftwareService:
                 "SELECT c.id,c.status,c.display_name,c.email,c.phone_e164,c.phone_verified,c.person_type,c.joined_at,"
                 "c.staff_designation,c.admin_note,c.created_at,c.last_login_at "
                 "FROM customers c WHERE c.status!='deleted' AND (?='' OR c.status=?) AND (?='' OR c.person_type=?) "
+                "AND (? IS NULL OR c.joined_at>=?) "
                 "AND (?='' OR lower(COALESCE(c.display_name,'')) LIKE ? OR COALESCE(c.phone_e164,'') LIKE ? "
                 "OR lower(COALESCE(c.staff_designation,'')) LIKE ? OR EXISTS(SELECT 1 FROM memberships search_m "
                 "WHERE search_m.customer_id=c.id AND lower(search_m.membership_number) LIKE ?)) "
@@ -646,8 +688,8 @@ class AdminSoftwareService:
                 f"ORDER BY {membership_order} LIMIT 1)=?)) "
                 "ORDER BY c.display_name COLLATE NOCASE,c.id LIMIT ?",
                 (
-                    customer_status, customer_status, person_type, person_type, needle, pattern, pattern, pattern, pattern,
-                    membership_status, membership_status, plan_id, plan_id, bounded_limit,
+                    customer_status, customer_status, person_type, person_type, joined_from_value, joined_from_value,
+                    needle, pattern, pattern, pattern, pattern, membership_status, membership_status, plan_id, plan_id, bounded_limit,
                 ),
             ).fetchall()
             customer_ids = [str(row["id"]) for row in rows]
@@ -851,10 +893,12 @@ class AdminSoftwareService:
                 "SELECT COUNT(*) FROM customers WHERE status!='deleted' AND person_type='staff'"
             ).fetchone()[0])
             active_members = int(connection.execute(
-                "SELECT COUNT(DISTINCT customer_id) FROM memberships WHERE status='active'"
+                "SELECT COUNT(DISTINCT m.customer_id) FROM memberships m JOIN customers c ON c.id=m.customer_id "
+                "WHERE m.status='active' AND c.status='active' AND c.person_type='member'"
             ).fetchone()[0])
             expiring_soon = int(connection.execute(
-                "SELECT COUNT(*) FROM memberships WHERE status='active' AND ends_at>? AND ends_at<=?",
+                "SELECT COUNT(*) FROM memberships m JOIN customers c ON c.id=m.customer_id "
+                "WHERE m.status='active' AND c.status='active' AND c.person_type='member' AND m.ends_at>? AND m.ends_at<=?",
                 (now, now + 7 * day),
             ).fetchone()[0])
             expired_members = int(connection.execute(
@@ -868,23 +912,23 @@ class AdminSoftwareService:
             ).fetchone()[0])
             manual_today = int(connection.execute(
                 "SELECT COALESCE(SUM(amount_paise),0) FROM membership_payments "
-                "WHERE status='recorded' AND paid_at>=?",
-                (day_start,),
+                "WHERE status='recorded' AND paid_at>=? AND paid_at<=?",
+                (day_start, now),
             ).fetchone()[0])
             manual_month = int(connection.execute(
                 "SELECT COALESCE(SUM(amount_paise),0) FROM membership_payments "
-                "WHERE status='recorded' AND paid_at>=?",
-                (month_start,),
+                "WHERE status='recorded' AND paid_at>=? AND paid_at<=?",
+                (month_start, now),
             ).fetchone()[0])
             gateway_today = int(connection.execute(
                 "SELECT COALESCE(SUM(amount_paise),0) FROM payment_intents "
-                "WHERE status='paid' AND paid_at>=?",
-                (day_start,),
+                "WHERE status='paid' AND paid_at>=? AND paid_at<=?",
+                (day_start, now),
             ).fetchone()[0])
             gateway_month = int(connection.execute(
                 "SELECT COALESCE(SUM(amount_paise),0) FROM payment_intents "
-                "WHERE status='paid' AND paid_at>=?",
-                (month_start,),
+                "WHERE status='paid' AND paid_at>=? AND paid_at<=?",
+                (month_start, now),
             ).fetchone()[0])
             pending_total = 0
             pending_rows = []
@@ -909,16 +953,16 @@ class AdminSoftwareService:
                     })
             expiry_rows = connection.execute(
                 "SELECT m.*,c.display_name,c.phone_e164 FROM memberships m JOIN customers c ON c.id=m.customer_id "
-                "WHERE c.status!='deleted' AND c.person_type='member' AND m.status='active' "
-                "AND m.ends_at>=? AND m.ends_at<? ORDER BY m.ends_at ASC",
-                (day_start, day_start + 8 * day),
+                "WHERE c.status='active' AND c.person_type='member' AND m.status='active' "
+                "AND m.ends_at>? AND m.ends_at<=? ORDER BY m.ends_at ASC",
+                (now, now + 7 * day),
             ).fetchall()
             expired_rows = connection.execute(
                 "SELECT m.*,c.display_name,c.phone_e164 FROM memberships m JOIN customers c ON c.id=m.customer_id "
                 "WHERE c.status!='deleted' AND c.person_type='member' AND m.status='expired' "
                 "AND NOT EXISTS(SELECT 1 FROM memberships live WHERE live.customer_id=m.customer_id AND live.status IN ('active','scheduled')) "
                 "AND m.ends_at=(SELECT MAX(old.ends_at) FROM memberships old WHERE old.customer_id=m.customer_id AND old.status='expired') "
-                "ORDER BY m.ends_at DESC LIMIT 50"
+                "ORDER BY m.ends_at DESC"
             ).fetchall()
             connection.commit()
         expiry = {"expired": [], "today": [], "tomorrow": [], "threeDays": [], "sevenDays": []}
@@ -969,6 +1013,7 @@ class AdminSoftwareService:
             },
             "expiring": expiry,
             "pendingFees": pending_rows[:12],
+            "periods": {"todayStart": day_start, "monthStart": month_start, "now": now},
             "recentPayments": self.list_payments(limit=8),
             "recentCustomers": recent_customers[:8],
         }

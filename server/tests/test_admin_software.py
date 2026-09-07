@@ -634,3 +634,42 @@ class AdminSoftwareServiceTests(unittest.TestCase):
                 actor_admin_user_id="admin-1",
                 idempotency_key="renewal-test-key-0001",
             )
+
+    def test_dashboard_expired_drilldown_is_complete_and_active_is_strict(self) -> None:
+        active = self.create_customer(phone="+919800008001", paid=0)
+        self.service.update_customer(active["customer"]["id"], {"status": "disabled"}, actor_admin_user_id="admin-1")
+        for index in range(55):
+            self.service.create_customer_bundle(
+                {"displayName": f"Expired Member {index:02d}", "phone": f"+91870{index:07d}",
+                 "planId": "plan-basic-monthly", "startsAt": self.clock.value - 60 * 86400, "amountPaidPaise": 0},
+                actor_admin_user_id="admin-1",
+            )
+        dashboard = self.service.dashboard()
+        self.assertEqual(dashboard["stats"]["activeMembers"], 0)
+        self.assertEqual(dashboard["stats"]["expiredMembers"], 55)
+        self.assertEqual(len(dashboard["expiring"]["expired"]), 55)
+        strict = self.service.list_customers(person_type="member", membership_status="active", customer_status="active")
+        self.assertEqual(strict, [])
+
+    def test_joined_from_and_payment_activity_match_dashboard_scopes(self) -> None:
+        old = self.service.create_customer_bundle(
+            {"displayName": "Old Member", "phone": "+919800008101", "planId": "plan-basic-monthly",
+             "startsAt": self.clock.value - 40 * 86400, "amountPaidPaise": 0}, actor_admin_user_id="admin-1")
+        new = self.create_customer(phone="+919800008102", paid=30000)
+        dashboard = self.service.dashboard(); periods = dashboard["periods"]
+        joined = self.service.list_customers(person_type="member", joined_from=periods["monthStart"])
+        self.assertEqual([row["id"] for row in joined], [new["customer"]["id"]])
+        self.assertNotIn(old["customer"]["id"], [row["id"] for row in joined])
+        with self.database.session() as connection:
+            connection.execute(
+                "INSERT INTO payment_intents(id,customer_id,plan_id,plan_name_snapshot,amount_paise,currency,duration_months_snapshot,provider,status,receipt_reference,created_at,updated_at,paid_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("intent-scope", new["customer"]["id"], "plan-basic-monthly", "Basic Monthly", 120000, "INR", 1,
+                 "razorpay", "paid", "GF-SCOPE-PAYMENT", self.clock.value, self.clock.value, self.clock.value),
+            )
+            connection.commit()
+        dashboard = self.service.dashboard(); periods = dashboard["periods"]
+        today = self.service.payment_activity(start_at=periods["todayStart"], end_at=periods["now"])
+        month = self.service.payment_activity(start_at=periods["monthStart"], end_at=periods["now"])
+        self.assertEqual(sum(row["amountPaise"] for row in today), dashboard["stats"]["paymentsReceivedTodayPaise"])
+        self.assertEqual(sum(row["amountPaise"] for row in month), dashboard["stats"]["paymentsReceivedThisMonthPaise"])
+        self.assertEqual({row["source"] for row in today}, {"manual", "gateway"})

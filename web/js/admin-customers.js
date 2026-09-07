@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, customers: [], selected: null, detail: null, plans: [], opener: null, accessOpener: null, paymentTarget: null, renewKey: null, paymentKey: null, listRequestId: 0, f09Timer: null };
+  const state = { admin: null, customers: [], selected: null, detail: null, plans: [], opener: null, accessOpener: null, paymentTarget: null, renewKey: null, paymentKey: null, listRequestId: 0, f09Timer: null, joinedFrom: null };
   const core = () => window.GravityAdminCore;
 
   function hasPermission(permission) { return core()?.hasPermission(permission) || false; }
@@ -190,6 +190,7 @@
     const type = $('personTypeFilter').value;
     const label = type === 'member' ? 'member' : (type === 'staff' ? 'staff record' : 'person');
     if (query) status.textContent = count ? `${count} matching ${label}${count === 1 ? '' : 's'} shown for “${query}”.` : `No ${label}s found for “${query}”.`;
+    else if (state.joinedFrom) status.textContent = `${count} new ${label}${count === 1 ? '' : 's'} joined this month.`;
     else if (count >= 200) status.textContent = `Showing the first 200 ${label}s. Use search to find anyone beyond this list.`;
     else status.textContent = `${count} ${label}${count === 1 ? '' : 's'} shown.`;
   }
@@ -218,6 +219,7 @@
     if ($('customerStatusFilter').value) params.set('status', $('customerStatusFilter').value);
     if ($('customerMembershipFilter').value) params.set('membershipStatus', $('customerMembershipFilter').value);
     if ($('customerPlanFilter').value) params.set('planId', $('customerPlanFilter').value);
+    if (state.joinedFrom) params.set('joinedFrom', String(state.joinedFrom));
     try {
       const payload = await core().api(`/api/admin/customers?${params.toString()}`);
       if (requestId !== state.listRequestId) return;
@@ -723,8 +725,9 @@
     dialog.addEventListener('close', () => { const opener = dialog === $('customerAccessDialog') ? state.accessOpener : state.opener; if (opener && document.contains(opener)) opener.focus(); });
   }
 
-  ['customerStatusFilter', 'customerMembershipFilter', 'customerPlanFilter'].forEach((id) => $(id).addEventListener('change', () => renderWorkspace().catch(() => core().flash('People directory is temporarily unavailable.', 'error'))));
-  $('personTypeFilter').addEventListener('change', () => { syncPersonFilters(); renderWorkspace().catch(() => core().flash('People directory is temporarily unavailable.', 'error')); });
+  ['customerStatusFilter', 'customerMembershipFilter', 'customerPlanFilter'].forEach((id) => $(id).addEventListener('change', () => { state.joinedFrom = null; renderWorkspace().catch(() => core().flash('People directory is temporarily unavailable.', 'error')); }));
+  $('personTypeFilter').addEventListener('change', () => { state.joinedFrom = null; syncPersonFilters(); renderWorkspace().catch(() => core().flash('People directory is temporarily unavailable.', 'error')); });
+  $('membersNav')?.addEventListener('click', () => { state.joinedFrom = null; }, { capture: true });
   $('newPersonType').addEventListener('change', syncAddPersonType);
   ['newCustomerPlan', 'newCustomerStart', 'newCustomerReceived'].forEach((id) => $(id).addEventListener('input', updateAddPreview));
   ['renewPlan', 'renewStart', 'renewReceived'].forEach((id) => $(id).addEventListener('input', updateRenewPreview));
@@ -736,11 +739,12 @@
   window.GravityCustomerAdmin = {
     setAdmin(admin) { state.admin = admin; }, renderWorkspace, openCustomer, openCustomerById, openAddCustomer,
     openPaymentFor(membership, customer) { openRecordPayment(membership, customer); }, refreshSelected,
-    async setDirectoryFilters({ personType = 'member', membershipStatus = '' } = {}) {
+    async setDirectoryFilters({ personType = 'member', membershipStatus = '', customerStatus = '', joinedFrom = null } = {}) {
       $('personTypeFilter').value = personType;
-      $('customerStatusFilter').value = '';
+      $('customerStatusFilter').value = customerStatus;
       $('customerMembershipFilter').value = membershipStatus;
       $('customerPlanFilter').value = '';
+      state.joinedFrom = joinedFrom ? Number(joinedFrom) : null;
       syncPersonFilters();
       await renderWorkspace();
     },
