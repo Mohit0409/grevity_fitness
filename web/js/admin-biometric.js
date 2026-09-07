@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, devices: [], mappings: [], accessSync: [], people: [], searchTimer: null, attendanceTimer: null, editingDevice: null };
+  const state = { admin: null, devices: [], mappings: [], accessSync: [], people: [], searchTimer: null, mappingSearchTimer: null, attendanceTimer: null, editingDevice: null };
   const core = () => window.GravityAdminCore;
 
   function hasPermission(permission) { return core()?.hasPermission(permission) || false; }
@@ -275,18 +275,24 @@
       edit.addEventListener('click', () => openDeviceDialog(device));
       test.addEventListener('click', () => testDevice(device.id, test));
       sync.addEventListener('click', () => syncDevice(device.id, sync));
-      actions.append(edit, test, sync);
+      actions.appendChild(edit);
+      if (device.connectionMode !== 'adms') actions.append(test, sync);
       if (device.connectionMode === 'adms' && hasPermission('biometric.manage')) {
+        const advanced = document.createElement('details'); advanced.className = 'biometric-advanced';
+        const summary = document.createElement('summary'); summary.textContent = 'Advanced F09 tools';
+        const note = document.createElement('small'); note.textContent = 'Use only for diagnostics or repair. Normal access follows membership status automatically.';
+        const advancedActions = document.createElement('div'); advancedActions.className = 'row-actions';
         const refreshAccess = document.createElement('button'); refreshAccess.type = 'button'; refreshAccess.className = 'ghost'; refreshAccess.textContent = 'Refresh access';
         const reconcileAccess = document.createElement('button'); reconcileAccess.type = 'button'; reconcileAccess.className = 'ghost'; reconcileAccess.textContent = 'Reconcile';
         refreshAccess.addEventListener('click', () => refreshDeviceAccess(device.id, refreshAccess));
         reconcileAccess.addEventListener('click', () => reconcileDeviceAccess(device.id, reconcileAccess));
-        actions.append(refreshAccess, reconcileAccess);
+        advancedActions.append(refreshAccess, reconcileAccess);
         if (String(device.deviceSerial || '').startsWith('SIM-')) {
           const simulateAccess = document.createElement('button'); simulateAccess.type = 'button'; simulateAccess.className = 'ghost'; simulateAccess.textContent = 'Simulate access command';
           simulateAccess.addEventListener('click', () => simulateAccessCommand(device.id, simulateAccess));
-          actions.appendChild(simulateAccess);
+          advancedActions.appendChild(simulateAccess);
         }
+        advanced.append(summary, note, advancedActions); actions.appendChild(advanced);
       }
       if (device.connectionMode === 'mock' && hasPermission('biometric.manage')) {
         for (const [method, label] of [['fingerprint', 'Simulate fingerprint'], ['face', 'Simulate face']]) {
@@ -324,7 +330,17 @@
   function renderMappings() {
     const root = $('biometricMappings');
     root.replaceChildren();
-    for (const item of state.mappings) {
+    const query = $('biometricMappingSearch')?.value?.trim().toLowerCase() || '';
+    const showRepair = Boolean($('biometricMappingAdvanced')?.open);
+    const visible = state.mappings.filter((item) => {
+      if (!query) return true;
+      const sync = state.accessSync.find((row) => row.deviceId === item.deviceId && row.deviceUserId === item.deviceUserId);
+      const terms = [item.person?.displayName, item.person?.personType, item.deviceName, item.deviceUserId, sync?.desiredEnabled ? 'door on active enabled' : 'door off disabled expired'];
+      return terms.filter(Boolean).join(' ').toLowerCase().includes(query);
+    });
+    const accessOn = state.mappings.filter((item) => state.accessSync.find((row) => row.deviceId === item.deviceId && row.deviceUserId === item.deviceUserId)?.desiredEnabled).length;
+    if ($('biometricMappingSummary')) $('biometricMappingSummary').textContent = `${visible.length} shown · ${state.mappings.length} linked · ${accessOn} door access ON · ${Math.max(0, state.mappings.length - accessOn)} OFF`;
+    for (const item of visible) {
       const row = document.createElement('article');
       row.className = 'biometric-list-row';
       const text = document.createElement('div');
@@ -333,17 +349,18 @@
       const small = document.createElement('small');
       const syncState = state.accessSync.find((sync) => sync.deviceId === item.deviceId && sync.deviceUserId === item.deviceUserId);
       const syncLabel = String(syncState?.latestStage || syncState?.command?.state || 'desired').replaceAll('_', ' ');
-      const accessText = syncState ? ` - access ${syncState.desiredEnabled ? 'enabled' : 'disabled'} / ${syncLabel}` : '';
-      small.textContent = `${item.person?.personType || '--'} - ${item.deviceName || 'Device'} - user ${item.deviceUserId}${accessText}`;
+      small.textContent = `${item.person?.personType || '--'} · F09 PIN ${item.deviceUserId} · Door access ${syncState?.desiredEnabled ? 'ON' : 'OFF'}${syncState ? ` · ${syncLabel}` : ''}`;
       text.append(strong, small);
-      const remove = document.createElement('button');
-      remove.type = 'button'; remove.className = 'ghost'; remove.textContent = 'Unlink';
-      remove.disabled = !hasPermission('biometric.manage');
-      remove.addEventListener('click', () => removeMapping(item.id, remove));
-      row.append(text, remove);
+      row.append(text);
+      if (showRepair && hasPermission('biometric.manage')) {
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'ghost'; remove.textContent = 'Unlink wrong PIN';
+        remove.addEventListener('click', () => removeMapping(item.id, remove));
+        row.appendChild(remove);
+      }
       root.appendChild(row);
     }
-    if (!root.children.length) root.appendChild(empty('No user IDs are mapped yet.'));
+    if (!root.children.length) root.appendChild(empty(query ? 'No linked users match this search.' : 'No user IDs are mapped yet.'));
   }
 
   function openDeviceDialog(device = null) {
@@ -501,6 +518,7 @@
   }
 
   async function removeMapping(mappingId, button) {
+    if (!window.confirm('Unlink this Gravity record from its F09 PIN? Use this only to repair a wrong mapping. Membership expiry should keep the mapping.')) return;
     setBusy(button, true, 'Unlinking...');
     try {
       await api(`/api/admin/biometric/mappings/${encodeURIComponent(mappingId)}`, { method: 'DELETE' });
@@ -584,6 +602,11 @@
       window.clearTimeout(state.attendanceTimer);
       state.attendanceTimer = window.setTimeout(() => renderAttendanceWorkspace(), 220);
     });
+    $('biometricMappingSearch')?.addEventListener('input', () => {
+      window.clearTimeout(state.mappingSearchTimer);
+      state.mappingSearchTimer = window.setTimeout(renderMappings, 120);
+    });
+    $('biometricMappingAdvanced')?.addEventListener('toggle', renderMappings);
     $('mappingPersonSearch')?.addEventListener('input', () => {
       window.clearTimeout(state.searchTimer);
       state.searchTimer = window.setTimeout(() => searchPeople().catch(() => flash('Person search is unavailable.', 'error')), 220);

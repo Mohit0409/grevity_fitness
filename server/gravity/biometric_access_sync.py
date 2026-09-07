@@ -129,11 +129,11 @@ class BiometricAccessSyncService:
         if self.settings is None or not self.settings.biometric_adms_operational_outbound_enabled:
             raise RuntimeError("Operational F09 outbound is disabled")
         if device["connection_mode"] != "adms" or str(device["device_serial"] or "") != "NYU7251400254":
-            raise RuntimeError("Operational enrollment is restricted to the controlled F09")
+            raise RuntimeError("Operational F09 access is restricted to the controlled F09")
         if str(device["status"]) != "online" or self._now() - int(device["last_seen_at"] or 0) >= 120:
             raise RuntimeError("Controlled F09 is not online and fresh")
         if connection.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0]:
-            raise RuntimeError("Operational enrollment requires zero open F09 commands")
+            raise RuntimeError("Operational F09 access requires zero open commands")
         self._operational_runtime_pins.add(pin)
 
     def queue_provision_user(self, device_id: str, person_id: str, pin: str, name: str, *, actor_admin_user_id: str) -> str:
@@ -440,14 +440,56 @@ class BiometricAccessSyncService:
     def _wire_commands(self, command, payload: Mapping[str, object]) -> list[str]:
         return self._wire_preview(command, payload)
 
+    def _queue_next_operational_lifecycle_delta(self, connection, device) -> bool:
+        if self.settings is None or not self.settings.biometric_adms_operational_outbound_enabled:
+            return False
+        if device["connection_mode"] != "adms" or str(device["device_serial"] or "") != "NYU7251400254":
+            return False
+        if connection.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0]:
+            return False
+        mappings = connection.execute(
+            "SELECT * FROM biometric_person_mappings WHERE device_id=? AND enabled=1 AND enrolled_status='registered' ORDER BY created_at,device_user_id",
+            (device["id"],),
+        ).fetchall()
+        for mapping in mappings:
+            desired = self._desired_for_mapping(connection, mapping)
+            previous = connection.execute(
+                "SELECT person_id,display_name,enabled,valid_from,valid_until FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
+                (device["id"], desired["device_user_id"]),
+            ).fetchone()
+            matches = previous is not None and previous["person_id"] == desired["person_id"] and previous["display_name"] == desired["display_name"] and bool(previous["enabled"]) == bool(desired["enabled"]) and previous["valid_from"] == desired.get("valid_from") and previous["valid_until"] == desired["valid_until"]
+            retry_failed = False
+            if matches:
+                latest = connection.execute(
+                    "SELECT state,return_code,completed_at,payload_json FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 1",
+                    (device["id"], desired["device_user_id"]),
+                ).fetchone()
+                if latest is not None and latest["state"] == "failed" and int(latest["return_code"] or 0) != 0 and self._now() - int(latest["completed_at"] or 0) >= 300:
+                    payload = loads(latest["payload_json"] or "{}")
+                    retry_failed = bool(payload.get("enabled")) == bool(desired["enabled"])
+                if not retry_failed:
+                    continue
+            if previous is None and not desired["enabled"]:
+                continue
+            self._allow_operational_pin(connection, str(device["id"]), str(desired["device_user_id"]))
+            if retry_failed:
+                changed, queued = False, bool(self._queue(connection, device, desired))
+            else:
+                changed, queued = self._upsert_desired(connection, device, desired)
+            if queued:
+                self._audit(connection, str(device["id"]), "operational_lifecycle", person_id=str(desired["person_id"]), device_user_id=str(desired["device_user_id"]), detail={"enabled": bool(desired["enabled"]), "retryFailed": retry_failed})
+                return True
+        return False
+
     def poll_wire_commands(self, device_id: str) -> list[str]:
-        """Deliver only simulator commands; real F09 devices remain hard-blocked."""
+        """Deliver only explicitly scoped simulator or controlled real-F09 commands."""
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             device = self._device(connection, device_id)
             if not self.outbound_device_allowed(device):
                 connection.commit()
                 return []
+            self._queue_next_operational_lifecycle_delta(connection, device)
             command = connection.execute(
                 "SELECT rowid AS protocol_id,* FROM biometric_access_commands "
                 "WHERE device_id=? AND state='pending' ORDER BY rowid LIMIT 1",

@@ -978,10 +978,13 @@ class AdminSoftwareService:
         *,
         status: str = "",
         plan_id: str = "",
+        query: str = "",
         limit: int = 300,
     ) -> list[dict[str, object]]:
         if status and status not in {"scheduled", "active", "expired", "cancelled"}:
             raise AdminSoftwareValidationError({"status": "Invalid membership status"})
+        needle = query.strip().casefold()[:100]
+        pattern = f"%{needle}%"
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self.membership_service._reconcile_connection(connection)
@@ -992,8 +995,10 @@ class AdminSoftwareService:
                 "LEFT JOIN membership_payments p ON p.membership_id=m.id "
                 "WHERE c.status!='deleted' AND c.person_type='member' "
                 "AND (?='' OR m.status=?) AND (?='' OR m.plan_id=?) "
+                "AND (?='' OR lower(c.display_name) LIKE ? OR lower(COALESCE(c.phone_e164,'')) LIKE ? "
+                "OR lower(COALESCE(m.membership_number,'')) LIKE ? OR lower(COALESCE(m.plan_name_snapshot,'')) LIKE ?) "
                 "GROUP BY m.id ORDER BY m.ends_at ASC LIMIT ?",
-                (status, status, plan_id, plan_id, _bounded_limit(limit, 300)),
+                (status, status, plan_id, plan_id, needle, pattern, pattern, pattern, pattern, _bounded_limit(limit, 300)),
             ).fetchall()
             result = []
             now = self._now()

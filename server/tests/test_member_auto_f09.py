@@ -88,3 +88,42 @@ class RealOperationalEnrollmentTests(MemberAutoF09Tests):
   with self.db.session() as c:
    c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES ('block',?,?,'999','disable_user','{\"pin\":\"999\",\"enabled\":false}','pending',?)",(self.device['id'],self.device['deviceSerial'],self.clock.value)); c.commit()
   with self.assertRaises(BiometricValidationError): self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')
+
+ def _registered_mapping(self, member, pin, enabled):
+  with self.db.session() as c:
+   c.execute("INSERT INTO biometric_person_mappings(id,device_id,person_id,device_user_id,device_display_name,enabled,enrolled_status,created_at,updated_at) VALUES (?,?,?,?,?,1,'registered',?,?)",('map-'+pin,self.device['id'],member['id'],pin,member['displayName'],self.clock.value,self.clock.value))
+   c.execute("INSERT INTO biometric_access_desired(device_id,person_id,device_user_id,display_name,enabled,valid_from,valid_until,updated_at) VALUES (?,?,?,?,?,?,?,?)",(self.device['id'],member['id'],pin,member['displayName'],1 if enabled else 0,None,None,self.clock.value)); c.commit()
+
+ def test_operational_lifecycle_disables_expired_member_one_at_a_time(self):
+  m=self.member('15'); self._registered_mapping(m,'700',True); self.clock.value += 40*86400
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(len(wire.splitlines()),1)
+  self.assertIn('DATA DELETE userauthorize Pin=700',wire); self.assertNotIn('DATA DELETE user ',wire)
+  self.assertEqual(self.ack(wire),(200,'OK'))
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT enabled FROM biometric_access_desired WHERE device_id=? AND device_user_id='700'",(self.device['id'],)).fetchone()[0],0)
+   self.assertEqual(c.execute("SELECT enabled FROM biometric_person_mappings WHERE id='map-700'").fetchone()[0],1)
+
+ def test_operational_lifecycle_enables_active_registered_member(self):
+  m=self.member('16'); self._registered_mapping(m,'701',False)
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(len(wire.splitlines()),2)
+  self.assertIn('DATA UPDATE user ',wire); self.assertIn('Pin=701',wire); self.assertIn('DATA UPDATE userauthorize',wire); self.assertNotIn('DATA DELETE',wire)
+  self.assertEqual(self.ack(wire),(200,'OK'))
+
+ def test_operational_lifecycle_ignores_not_registered_enrollment(self):
+  m=self.member('17')
+  with self.db.session() as c:
+   c.execute("INSERT INTO biometric_person_mappings(id,device_id,person_id,device_user_id,device_display_name,enabled,enrolled_status,created_at,updated_at) VALUES ('map-702',?,?, '702',?,1,'not_registered',?,?)",(self.device['id'],m['id'],m['displayName'],self.clock.value,self.clock.value)); c.commit()
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(wire,'OK')
+
+ def test_operational_lifecycle_processes_only_one_member_per_poll(self):
+  a=self.member('18'); b=self.member('19'); self._registered_mapping(a,'703',True); self._registered_mapping(b,'704',True); self.clock.value += 40*86400
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(len(wire.splitlines()),1); self.assertIn('Pin=703',wire); self.assertNotIn('Pin=704',wire)
+  self.assertEqual(self.ack(wire),(200,'OK'))
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(len(wire.splitlines()),1); self.assertIn('Pin=704',wire)
+
+ def test_operational_lifecycle_retries_failed_disable_after_cooldown(self):
+  m=self.member('20'); self._registered_mapping(m,'705',True); self.clock.value += 40*86400
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('DATA DELETE userauthorize Pin=705',wire)
+  cid=int(wire.split(':',2)[1]); status,body=self.bridge.handle(parse_adms_request('POST',f"/iclock/devicecmd?SN={self.device['deviceSerial']}",f'ID={cid}&Return=1&CMD=DATA DELETE'))
+  self.assertEqual((status,body),(200,'OK')); code,wire=self.poll(); self.assertEqual(wire,'OK')
+  self.clock.value += 301; code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('DATA DELETE userauthorize Pin=705',wire); self.assertNotIn('DATA DELETE user ',wire)

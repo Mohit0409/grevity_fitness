@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, plans: [], membershipRequestId: 0 };
+  const state = { admin: null, plans: [], membershipRequestId: 0, searchTimer: null };
   const core = () => window.GravityAdminCore;
 
   function hasPermission(permission) { return core()?.hasPermission(permission) || false; }
@@ -61,6 +61,8 @@
     if (statusFilter && statusFilter !== 'expiring') params.set('status', statusFilter);
     if (statusFilter === 'expiring') params.set('status', 'active');
     if (planId) params.set('planId', planId);
+    const search = $('membershipSearch')?.value?.trim() || '';
+    if (search) params.set('q', search);
     let payload;
     try { payload = await core().api(`/api/admin/memberships?${params.toString()}`); }
     catch (error) {
@@ -103,6 +105,7 @@
 
   $('newPlan').addEventListener('click', () => editPlan()); $('cancelPlanEdit').addEventListener('click', () => { $('planEditor').hidden = true; });
   ['membershipStatusFilter', 'membershipPlanFilter', 'expiryDays'].forEach((id) => $(id).addEventListener('change', () => renderMemberships().catch(() => core().flash('Memberships could not be loaded.', 'error'))));
+  $('membershipSearch')?.addEventListener('input', () => { window.clearTimeout(state.searchTimer); state.searchTimer = window.setTimeout(() => renderMemberships().catch(() => core().flash('Membership search is unavailable.', 'error')), 220); });
   $('planForm').addEventListener('submit', async (event) => { event.preventDefault(); if (!hasPermission('membership_plans.manage')) return; const id = $('planId').value; try { await core().api(id ? `/api/admin/membership/plans/${encodeURIComponent(id)}` : '/api/admin/membership/plans', { method: id ? 'PATCH' : 'POST', body: planPayload() }); $('planEditor').hidden = true; core().flash(id ? 'Membership plan updated.' : 'Membership plan created.'); await renderPlans(); } catch (_) { core().flash('Membership plan could not be saved.', 'error'); } });
 
   window.GravityMembershipAdmin = { setAdmin(admin) { state.admin = admin; }, renderWorkspace, refresh() { return renderWorkspace(); } };

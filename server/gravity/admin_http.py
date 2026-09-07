@@ -539,6 +539,7 @@ def _memberships(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     rows = handler.server.admin_software_service.list_memberships(
         status=params.get("status", [""])[0],
         plan_id=params.get("planId", [""])[0],
+        query=params.get("q", [""])[0],
         limit=params.get("limit", ["300"])[0],
     )
     if not _has_permission(session, "payments.read"):

@@ -180,6 +180,15 @@ test('biometric attendance and device workspaces are usable on mobile', async ({
   await page.locator('#biometricNav').click();
   await expect(page.locator('#viewTitle')).toHaveText('Biometric Devices');
   await expect(page.locator('#biometricDevices')).toContainText('Mock F09');
-  await expect(page.locator('#biometricMappings')).toContainText('user 101');
-  await expect(page.locator('#biometricMappings')).toContainText('access enabled / device confirmed');
+  await expect(page.locator('#biometricMappings')).toContainText('F09 PIN 101');
+  await expect(page.locator('#biometricMappings')).toContainText('Door access ON');
+  await expect(page.locator('#biometricMappingSummary')).toContainText('1 linked');
+  await expect(page.locator('#biometricMappingSummary')).toContainText('1 door access ON');
+  await expect(page.getByRole('button', { name: 'Unlink wrong PIN' })).toHaveCount(0);
+  await page.locator('#biometricMappingSearch').fill('999');
+  await expect(page.locator('#biometricMappings')).toContainText('No linked users match this search.');
+  await page.locator('#biometricMappingSearch').fill('101');
+  await expect(page.locator('#biometricMappings')).toContainText('Rahul Sharma');
+  await page.locator('#biometricMappingAdvanced > summary').click();
+  await expect(page.getByRole('button', { name: 'Unlink wrong PIN' })).toHaveCount(1);
 });

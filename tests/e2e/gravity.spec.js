@@ -1097,8 +1097,8 @@ async function mockAdminSoftware(page, options = {}) {
   });
 
   await page.route(/\/api\/admin\/memberships(?:\?.*)?$/, (route) => {
-    const params = new URL(route.request().url()).searchParams; const status = params.get('status') || ''; const planId = params.get('planId') || '';
-    const rows = allMemberships().filter((membership) => (!status || membership.status === status) && (!planId || membership.planId === planId)).map((membership) => { const customer = findCustomer(membership.customerId); return { customer: { id: customer?.id, displayName: customer?.displayName, phone: customer?.phone }, membership }; });
+    const params = new URL(route.request().url()).searchParams; const status = params.get('status') || ''; const planId = params.get('planId') || ''; const q = (params.get('q') || '').toLowerCase();
+    const rows = allMemberships().filter((membership) => { const customer = findCustomer(membership.customerId); const searchable = `${customer?.displayName || ''} ${customer?.phone || ''} ${membership.membershipNumber || ''} ${membership.planName || ''}`.toLowerCase(); return (!status || membership.status === status) && (!planId || membership.planId === planId) && (!q || searchable.includes(q)); }).map((membership) => { const customer = findCustomer(membership.customerId); return { customer: { id: customer?.id, displayName: customer?.displayName, phone: customer?.phone }, membership }; });
     return json(route, 200, { memberships: rows });
   });
 
@@ -1200,6 +1200,11 @@ test('manual follow-ups open a ready WhatsApp message for expiring and expired m
   await page.locator('#notificationsNav').click();
   await expect(page.locator('#viewTitle')).toHaveText('Follow-ups');
   await expect(page.locator('#followupsList')).toContainText('Asha Sharma');
+  await page.locator('#followupSearch').fill('Asha');
+  await expect(page.locator('.followup-card')).toHaveCount(1);
+  await expect(page.locator('#followupsList')).toContainText('Asha Sharma');
+  await expect(page.locator('#followupsList')).not.toContainText('Ravi Patel');
+  await page.locator('#followupSearch').fill('');
   const ravi = page.locator('.followup-card').filter({ hasText: 'Ravi Patel' });
   await expect(ravi).toContainText('Expired');
   const popupPromise = page.waitForEvent('popup');
@@ -1623,6 +1628,10 @@ test('memberships workspace filters active scheduled expiring expired cancelled 
   await page.goto('/admin');
   await page.locator('#membershipsNav').click();
   await expect(page.locator('#membershipsBody')).toContainText('GF-2026-ASHA');
+  await page.locator('#membershipSearch').fill('Ravi');
+  await expect(page.locator('#membershipsBody')).toContainText('Ravi Patel');
+  await expect(page.locator('#membershipsBody')).not.toContainText('Asha Sharma');
+  await page.locator('#membershipSearch').fill('');
   await page.locator('#membershipStatusFilter').selectOption('active');
   await expect(page.locator('#membershipsBody')).toContainText('GF-2026-RAVI');
   await page.locator('#membershipStatusFilter').selectOption('expired');
@@ -2108,7 +2117,7 @@ test('admin deterministic 0 1 50 200 row datasets stay bounded without duplicate
   await page.route('**/api/admin/notifications?limit=100', (route) => json(route, { providerBlockers: {}, notifications: notificationRows }));
   await page.route('**/api/admin/enquiries*', (route) => json(route, { enquiries: enquiryRows }));
   await page.route('**/api/admin/admins', (route) => json(route, { admins: staffRows }));
-  await page.route('**/api/admin/customers?personType=member&status=active&limit=500', (route) => json(route, { customers: coachingRows }));
+  await page.route('**/api/admin/customers?personType=member&membershipStatus=active&limit=100*', (route) => json(route, { customers: coachingRows }));
   await page.route(/\/api\/admin\/coaching\/members\/[^/]+$/, (route) => json(route, { coaching: { latestMeasurements: {}, goals: [], currentDiet: null } }));
   await page.route('**/api/admin/coaching/diets', (route) => json(route, { templates: [] }));
   await page.route('**/api/admin/readiness', (route) => json(route, { readiness: {
@@ -2191,7 +2200,7 @@ test('admin advanced workspaces contain long content on low-height mobile and 20
   await page.route('**/api/admin/enquiries*', (route) => json(route, { enquiries: [longEnquiry] }));
   await page.route('**/api/admin/enquiries/long-enquiry', (route) => json(route, { enquiry: longEnquiry }));
   await page.route('**/api/admin/admins', (route) => json(route, { admins: [{ id: 'long-staff', username: longWord, role: 'admin', status: 'active' }] }));
-  await page.route('**/api/admin/customers?personType=member&status=active&limit=500', (route) => json(route, { customers: [{ id: 'long-member', displayName: longWord, phone: '+919876543210', personType: 'member', status: 'active' }] }));
+  await page.route('**/api/admin/customers?personType=member&membershipStatus=active&limit=100*', (route) => json(route, { customers: [{ id: 'long-member', displayName: longWord, phone: '+919876543210', personType: 'member', status: 'active' }] }));
   await page.route(/\/api\/admin\/coaching\/members\/[^/]+$/, (route) => json(route, { coaching: { latestMeasurements: { long: { metricKey: longWord, value: 123, unit: longWord } }, goals: [{ metricKey: longWord, targetValue: 456, unit: longWord, status: 'active' }], currentDiet: { plan: { title: longWord, version: 99 } } } }));
   await page.route('**/api/admin/coaching/diets', (route) => json(route, { templates: [] }));
   await page.route('**/api/admin/readiness', (route) => json(route, { readiness: {
@@ -2241,7 +2250,7 @@ test('admin coaching creates versions and assigns them after async form submissi
   const fixture = await mockAdminSoftware(page);
   const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   let templates = []; let versions = []; let assigned = null;
-  await page.route('**/api/admin/customers?personType=member&status=active&limit=500', (route) => json(route, { customers: fixture.customers.filter((item) => item.status === 'active' && item.personType === 'member').map((item) => ({ id: item.id, displayName: item.displayName, phone: item.phone, personType: 'member', status: 'active' })) }));
+  await page.route('**/api/admin/customers?personType=member&membershipStatus=active&limit=100*', (route) => { const q = (new URL(route.request().url()).searchParams.get('q') || '').toLowerCase(); const rows = fixture.customers.filter((item) => item.status === 'active' && item.personType === 'member' && (!q || `${item.displayName} ${item.phone || ''}`.toLowerCase().includes(q))).map((item) => ({ id: item.id, displayName: item.displayName, phone: item.phone, personType: 'member', status: 'active' })); return json(route, { customers: rows }); });
   await page.route('**/api/admin/coaching/diets', (route) => {
     if (route.request().method() === 'POST') {
       const body = route.request().postDataJSON();
@@ -2277,6 +2286,10 @@ test('admin coaching creates versions and assigns them after async form submissi
   await page.goto('/admin');
   await expect.poll(() => page.evaluate(() => window.GravityAdminCore?.currentAdmin()?.id || '')).toBe('owner-ui-test');
   await page.evaluate(() => window.GravityAdminCore.openView('coaching'));
+  await page.locator('#coachingMemberSearch').fill('Ravi');
+  await expect(page.locator('#coachingMember')).toHaveValue('cust-ravi');
+  await expect(page.locator('#coachingMember option')).toHaveCount(1);
+  await page.locator('#coachingMemberSearch').fill('');
   await page.locator('#dietCode').fill('balanced-operator');
   await page.locator('#dietName').fill('Balanced Operator');
   await page.locator('#dietDescription').fill('General fitness plan');

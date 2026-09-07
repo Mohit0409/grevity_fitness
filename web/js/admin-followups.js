@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, items: [], filter: 'all', requestId: 0 };
+  const state = { admin: null, items: [], filter: 'all', query: '', requestId: 0 };
   const core = () => window.GravityAdminCore;
 
   function formatDate(value) {
@@ -23,6 +23,9 @@
   }
 
   function matches(item) {
+    const needle = state.query.trim().toLowerCase();
+    const haystack = [item.customerName, item.phone, item.membershipNumber, item.planName].filter(Boolean).join(' ').toLowerCase();
+    if (needle && !haystack.includes(needle)) return false;
     if (state.filter === 'all') return true;
     if (state.filter === 'expired') return item.bucket === 'expired';
     if (state.filter === 'today') return item.bucket === 'today';
@@ -91,6 +94,7 @@
   }
 
   $('followupFilter').addEventListener('change', () => { state.filter = $('followupFilter').value; render(); });
+  $('followupSearch')?.addEventListener('input', () => { state.query = $('followupSearch').value; render(); });
   $('refreshFollowups').addEventListener('click', () => renderWorkspace().catch(() => {}));
 
   window.GravityFollowupAdmin = {

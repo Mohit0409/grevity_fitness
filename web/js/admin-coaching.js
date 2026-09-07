@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, memberId: '', members: [], templates: [], versions: [] };
+  const state = { admin: null, memberId: '', members: [], templates: [], versions: [], searchTimer: null };
 
   function hasPermission(permission) {
     const permissions = state.admin?.permissions || [];
@@ -36,7 +36,10 @@
   }
 
   async function loadMembers() {
-    const payload = await api('/api/admin/customers?personType=member&status=active&limit=500');
+    const query = $('coachingMemberSearch')?.value?.trim() || '';
+    const params = new URLSearchParams({ personType: 'member', membershipStatus: 'active', limit: '100' });
+    if (query) params.set('q', query);
+    const payload = await api(`/api/admin/customers?${params.toString()}`);
     state.members = payload.customers || [];
     const select = $('coachingMember');
     const previous = select.value || state.memberId;
@@ -235,6 +238,10 @@
 
   $('coachingMember').addEventListener('change', () => {
     renderMember().catch((error) => flash(error.message, 'error'));
+  });
+  $('coachingMemberSearch')?.addEventListener('input', () => {
+    window.clearTimeout(state.searchTimer);
+    state.searchTimer = window.setTimeout(() => loadMembers().then(renderMember).catch((error) => flash(error.message, 'error')), 220);
   });
   $('dietTemplateSelect').addEventListener('change', () => {
     loadVersions().catch((error) => flash(error.message, 'error'));
