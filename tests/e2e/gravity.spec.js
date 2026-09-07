@@ -923,6 +923,7 @@ async function mockAdminSoftware(page, options = {}) {
   const customerQueries = [];
   const feeDelays = options.feeDelays || {};
   const feeQueries = [];
+  const enrollmentStates = new Map();
 
   const findCustomer = (id) => customers.find((item) => item.id === id);
   const allMemberships = () => Object.values(memberships).flat();
@@ -1137,6 +1138,20 @@ async function mockAdminSoftware(page, options = {}) {
   });
   await page.route(/\/api\/admin\/attendance\/stats(?:\?.*)?$/, (route) => json(route, 200, { stats: { date: new Date(now * 1000).toISOString().slice(0, 10), presentToday: 0, members: 0, staff: 0, totalVisits: 0, devices: [] } }));
   await page.route(/\/api\/admin\/attendance(?:\?.*)?$/, (route) => json(route, 200, { visits: [], unmatched: [] }));
+  await page.route(/\/api\/admin\/biometric\/enrollment\/[^/]+(?:\/(?:start|complete))?$/, (route) => {
+    const parts = new URL(route.request().url()).pathname.split('/').filter(Boolean);
+    const customerId = decodeURIComponent(parts[4]);
+    const action = parts[5] || '';
+    let item = enrollmentStates.get(customerId) || { phase: 'not_started', deviceId: 'device-f09', deviceStatus: 'online', deviceUserId: null, enrolledStatus: null, lastVerifiedAt: null, commandState: null, returnCode: null };
+    if (route.request().method() === 'POST' && action === 'start') {
+      item = { ...item, phase: 'waiting_biometric', deviceUserId: item.deviceUserId || String(900 + enrollmentStates.size + 1), enrolledStatus: 'not_registered', commandState: 'acked', returnCode: 0 };
+      enrollmentStates.set(customerId, item);
+    } else if (route.request().method() === 'POST' && action === 'complete') {
+      item = { ...item, phase: 'complete', enrolledStatus: 'registered', commandState: 'acked', returnCode: 0 };
+      enrollmentStates.set(customerId, item);
+    }
+    return json(route, 200, { enrollment: item });
+  });
   await page.route('**/api/admin/biometric/devices', (route) => json(route, 200, { devices: [] }));
   await page.route('**/api/admin/biometric/mappings', (route) => json(route, 200, { mappings: [] }));
   await page.route('**/api/admin/admins', (route) => {
@@ -1148,7 +1163,7 @@ async function mockAdminSoftware(page, options = {}) {
   });
   await page.route(/\/api\/admin\/audit(?:\?.*)?$/, (route) => auditMode === 'error' ? json(route, 503, { error: 'temporary_failure' }) : json(route, 200, { audit: auditEvents }));
 
-  return { admin, customers, memberships, plans, payments, createBodies, editBodies, renewBodies, paymentBodies, paymentAttempts, adminCreateBodies, photoUploads, customerQueries, feeQueries, auditEvents, setCustomerMode(value) { customerMode = value; }, setPaymentMode(value) { paymentMode = value; }, setDashboardMode(value) { dashboardMode = value; }, setAuditMode(value) { auditMode = value; }, expireSession() { authState.authenticated = false; dashboardMode = 'unauthorized'; } };
+  return { admin, customers, memberships, plans, payments, createBodies, editBodies, renewBodies, paymentBodies, paymentAttempts, adminCreateBodies, photoUploads, customerQueries, feeQueries, auditEvents, setCustomerMode(value) { customerMode = value; }, setPaymentMode(value) { paymentMode = value; }, setDashboardMode(value) { dashboardMode = value; }, setAuditMode(value) { auditMode = value; }, setEnrollmentPhase(customerId, phase, deviceUserId = '901') { enrollmentStates.set(customerId, { phase, deviceId: 'device-f09', deviceStatus: 'online', deviceUserId, enrolledStatus: phase === 'complete' ? 'registered' : 'not_registered', lastVerifiedAt: ['biometric_verified','complete'].includes(phase) ? now : null, commandState: 'acked', returnCode: 0 }); }, expireSession() { authState.authenticated = false; dashboardMode = 'unauthorized'; } };
 }
 
 
@@ -1389,6 +1404,25 @@ test('add member supports compressed photo receipt sharing and rejects duplicate
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
   expect(runtimeProblems.filter((problem) => !problem.includes('409 (Conflict)'))).toEqual([]);
+});
+
+test('member F09 setup shows automatic PIN, biometric wait, verification and final access enable', async ({ page }) => {
+  const runtimeProblems = watchRuntime(page);
+  const fixture = await mockAdminSoftware(page);
+  await page.goto('/admin');
+  await page.locator('#membersNav').click();
+  const row = page.locator('#membersBody tr').filter({ hasText: 'Asha Sharma' });
+  await row.getByRole('button', { name: 'Open' }).click();
+  const drawer = page.locator('#customerDrawer');
+  await expect(drawer).toContainText('F09 setup has not started.');
+  await drawer.getByRole('button', { name: 'Create F09 PIN' }).click();
+  await expect(drawer).toContainText(/F09 PIN 901 created/);
+  fixture.setEnrollmentPhase('cust-asha', 'biometric_verified', '901');
+  await drawer.getByRole('button', { name: 'Refresh status' }).click();
+  await expect(drawer).toContainText('Fingerprint/face detected for PIN 901.');
+  await drawer.getByRole('button', { name: 'Complete Membership & Enable Access' }).click();
+  await expect(drawer).toContainText(/F09 setup complete.*PIN 901/);
+  expect(runtimeProblems).toEqual([]);
 });
 
 test('staff records stay separate from memberships, fees, follow-ups and portal access', async ({ page }) => {
@@ -2061,7 +2095,7 @@ test('admin long content stays contained at 320px and low-height dialogs stay us
   const bounds = await dialog.boundingBox();
   expect(bounds.y).toBeGreaterThanOrEqual(0);
   expect(bounds.y + bounds.height).toBeLessThanOrEqual(568);
-  await expect(dialog.getByRole('button', { name: 'Add Member', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save & Set Up F09', exact: true })).toBeVisible();
   await expectNoOverflow(page);
   expect(runtimeProblems).toEqual([]);
 });

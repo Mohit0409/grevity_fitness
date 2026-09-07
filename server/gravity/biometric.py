@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet
 
 from .admin import AdminService
 from .biometric_access_sync import BiometricAccessSyncService
+from .config import CONTROLLED_F09_SERIAL
 from .database import Database
 
 
@@ -855,6 +856,80 @@ class BiometricService:
         self.access_sync.refresh_person(person_id, actor_admin_user_id=actor_admin_user_id)
         return {"mapping": row}
 
+    def _enrollment_device(self, connection):
+        rows = connection.execute("SELECT * FROM biometric_devices WHERE enabled=1 AND connection_mode='adms' AND (device_serial=? OR device_serial LIKE 'SIM-%') ORDER BY CASE WHEN device_serial=? THEN 0 ELSE 1 END,created_at", (CONTROLLED_F09_SERIAL,CONTROLLED_F09_SERIAL)).fetchall()
+        real = [row for row in rows if str(row["device_serial"] or "") == CONTROLLED_F09_SERIAL]
+        if real: return real[0]
+        sims = [row for row in rows if str(row["device_serial"] or "").startswith("SIM-")]
+        if len(sims)==1: return sims[0]
+        raise BiometricNotFound("Controlled F09 is not configured")
+
+    def _next_enrollment_pin(self, connection, device_id: str) -> str:
+        used=set()
+        for table in ("biometric_person_mappings","biometric_device_users","biometric_access_desired","biometric_access_commands","attendance_events"):
+            for row in connection.execute(f"SELECT device_user_id FROM {table} WHERE device_id=?",(device_id,)).fetchall():
+                text=str(row[0] or "").strip()
+                if text.isdigit() and int(text)>0: used.add(int(text))
+        return str((max(used) if used else 0)+1)
+
+    def enrollment_status(self, person_id: str) -> dict[str, object]:
+        with self.database.session() as connection:
+            device=self._enrollment_device(connection)
+            mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(device["id"],person_id)).fetchone()
+            if mapping is None: return {"phase":"not_started","deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":None}
+            commands=connection.execute("SELECT * FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 20",(device["id"],mapping["device_user_id"])).fetchall()
+        provision=None; latest=None
+        for row in commands:
+            latest=latest or row
+            try: payload=loads(row["payload_json"] or "{}")
+            except ValueError: payload={}
+            if payload.get("provision_only") and provision is None: provision=row
+        phase="complete" if mapping["enrolled_status"]=="registered" else "setup_pending"
+        if mapping["enrolled_status"]!="registered":
+            if provision is None: phase="setup_pending"
+            elif provision["state"] in {"pending","delivered"}: phase="creating_pin"
+            elif provision["state"] in {"failed","exhausted"}: phase="failed"
+            elif mapping["last_verified_at"] is not None: phase="biometric_verified"
+            else: phase="waiting_biometric"
+        elif latest is not None and latest["state"] in {"pending","delivered"}: phase="enabling_access"
+        return {"phase":phase,"deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":str(mapping["device_user_id"]),"enrolledStatus":mapping["enrolled_status"],"lastVerifiedAt":mapping["last_verified_at"],"commandState":latest["state"] if latest else None,"returnCode":latest["return_code"] if latest else None}
+
+    def start_enrollment(self, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            person=connection.execute("SELECT id,display_name,person_type,status FROM customers WHERE id=? AND status!='deleted'",(person_id,)).fetchone()
+            if person is None: raise BiometricNotFound("Person not found")
+            if person["person_type"] != "member": raise BiometricValidationError({"personId":"Automatic F09 enrollment is currently for members only"})
+            device=self._enrollment_device(connection)
+            mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(device["id"],person_id)).fetchone()
+            if mapping is None:
+                pin=self._next_enrollment_pin(connection,device["id"]); now=self._now(); mapping_id=uuid4().hex
+                connection.execute("INSERT INTO biometric_person_mappings(id,device_id,person_id,device_user_id,device_display_name,enabled,enrolled_status,created_at,updated_at) VALUES (?,?,?,?,?,1,'not_registered',?,?)",(mapping_id,device["id"],person_id,pin,person["display_name"],now,now))
+                self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_started",target_type="customer",target_id=person_id,metadata={"deviceId":device["id"],"deviceUserId":pin})
+                connection.commit(); mapping={"id":mapping_id,"device_id":device["id"],"device_user_id":pin,"enrolled_status":"not_registered"}
+            else: connection.commit()
+        status=self.enrollment_status(person_id)
+        if status["phase"] in {"complete","creating_pin","waiting_biometric","biometric_verified","enabling_access"}: return status
+        try:
+            self.access_sync.queue_provision_user(str(mapping["device_id"]),person_id,str(mapping["device_user_id"]),str(person["display_name"] or mapping["device_user_id"]),actor_admin_user_id=actor_admin_user_id)
+        except RuntimeError as error:
+            raise BiometricValidationError({"enrollment": str(error)}) from error
+        return self.enrollment_status(person_id)
+
+    def complete_enrollment(self, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        status=self.enrollment_status(person_id)
+        if status["phase"]=="complete": return status
+        if status["phase"]!="biometric_verified": raise BiometricValidationError({"enrollment":"A successful fingerprint or face scan is required before enabling access"})
+        with self.database.session() as connection:
+            mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(status["deviceId"],person_id)).fetchone()
+            provision=connection.execute("SELECT payload_json,state,return_code FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC",(status["deviceId"],status["deviceUserId"])).fetchall()
+        if not any(row["state"]=="acked" and row["return_code"]==0 and loads(row["payload_json"] or "{}").get("provision_only") for row in provision): raise BiometricValidationError({"enrollment":"F09 PIN creation has not been acknowledged"})
+        try:
+            self.access_sync.complete_enrollment_access(str(mapping["device_id"]),str(mapping["id"]),str(mapping["device_user_id"]),actor_admin_user_id=actor_admin_user_id)
+        except (RuntimeError, LookupError) as error:
+            raise BiometricValidationError({"enrollment": str(error)}) from error
+        return self.enrollment_status(person_id)
+
     def remove_mapping(self, mapping_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1012,10 +1087,13 @@ class BiometricService:
             if person_id:
                 visit_id, is_duplicate = self._attach_visit(connection, device, person_id, event_time, verification)
                 if mapping is not None:
-                    connection.execute(
-                        "UPDATE biometric_person_mappings SET last_verified_at=?,updated_at=? WHERE id=?",
-                        (event_time, self._now(), mapping["id"]),
-                    )
+                    pending_enrollment = str(mapping["enrolled_status"]) == "not_registered"
+                    verified_setup_scan = source == "adms" and verification in {"fingerprint", "face"}
+                    if not pending_enrollment or verified_setup_scan:
+                        connection.execute(
+                            "UPDATE biometric_person_mappings SET last_verified_at=?,updated_at=? WHERE id=?",
+                            (event_time, self._now(), mapping["id"]),
+                        )
             else:
                 unmatched += 1
                 status = "unmatched"

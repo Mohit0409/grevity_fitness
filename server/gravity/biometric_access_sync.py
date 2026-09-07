@@ -37,6 +37,7 @@ class BiometricAccessSyncService:
         # Real F09 commands are scoped to this server runtime. Pending rows from an older
         # armed session must not become deliverable after a restart/re-arm.
         self._real_runtime_command_ids: set[str] = set()
+        self._operational_runtime_pins: set[str] = set()
 
     def _now(self) -> int:
         return int(self.clock())
@@ -76,7 +77,7 @@ class BiometricAccessSyncService:
         ).fetchone()
         if person is None:
             raise LookupError("Mapped person not found")
-        enabled = person["status"] == "active"
+        enabled = person["status"] == "active" and str(mapping["enrolled_status"]) == "registered"
         valid_from = None
         valid_until = None
         if person["person_type"] == "member":
@@ -109,13 +110,69 @@ class BiometricAccessSyncService:
         serial = str(device["device_serial"] or "").strip()
         if device["connection_mode"] != "adms" or not serial or self.settings is None:
             return False
+        operational = bool(
+            self.settings.biometric_adms_operational_outbound_enabled
+            and serial == 'NYU7251400254'
+        )
         allowed = bool(
-            self.settings.biometric_adms_real_outbound_enabled
-            and serial in self.settings.biometric_adms_real_outbound_serials
+            (self.settings.biometric_adms_real_outbound_enabled and serial in self.settings.biometric_adms_real_outbound_serials)
+            or operational
         )
         if not allowed or device_user_id is None:
             return allowed
-        return str(device_user_id).strip() in self.settings.biometric_adms_real_outbound_pins
+        pin = str(device_user_id).strip()
+        return pin in self.settings.biometric_adms_real_outbound_pins or (operational and pin in self._operational_runtime_pins)
+    def _allow_operational_pin(self, connection, device_id: str, pin: str) -> None:
+        device = self._device(connection, device_id)
+        if self._simulator_device(device):
+            self._operational_runtime_pins.add(pin); return
+        if self.settings is None or not self.settings.biometric_adms_operational_outbound_enabled:
+            raise RuntimeError("Operational F09 outbound is disabled")
+        if device["connection_mode"] != "adms" or str(device["device_serial"] or "") != "NYU7251400254":
+            raise RuntimeError("Operational enrollment is restricted to the controlled F09")
+        if str(device["status"]) != "online" or self._now() - int(device["last_seen_at"] or 0) >= 120:
+            raise RuntimeError("Controlled F09 is not online and fresh")
+        if connection.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0]:
+            raise RuntimeError("Operational enrollment requires zero open F09 commands")
+        self._operational_runtime_pins.add(pin)
+
+    def queue_provision_user(self, device_id: str, person_id: str, pin: str, name: str, *, actor_admin_user_id: str) -> str:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._allow_operational_pin(connection, device_id, pin)
+            device = self._device(connection, device_id)
+            command_id = uuid4().hex
+            payload = {"pin": pin, "name": name, "enabled": False, "valid_from": None, "valid_until": None, "provision_only": True}
+            connection.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES (?,?,?,?,? ,?,'pending',?)",
+                (command_id,device_id,device["device_serial"],pin,"upsert_user",self._payload_json(payload),self._now()))
+            if not self._simulator_device(device): self._real_runtime_command_ids.add(command_id)
+            self._audit(connection,device_id,"desired",person_id=person_id,device_user_id=pin,command_id=command_id,detail={"action":"provision_user","provisionOnly":True,"simulatorOnly":self._simulator_device(device)})
+            self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_provision_queued",target_type="customer",target_id=person_id,metadata={"deviceId":device_id,"deviceUserId":pin})
+            connection.commit(); return command_id
+
+    def allow_operational_access_refresh(self, device_id: str, pin: str) -> None:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._allow_operational_pin(connection, device_id, pin)
+            connection.commit()
+
+    def complete_enrollment_access(self, device_id: str, mapping_id: str, pin: str, *, actor_admin_user_id: str) -> AccessRefreshSummary:
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._allow_operational_pin(connection, device_id, pin)
+            mapping = connection.execute("SELECT * FROM biometric_person_mappings WHERE id=? AND device_id=? AND device_user_id=? AND enabled=1", (mapping_id,device_id,pin)).fetchone()
+            if mapping is None: raise LookupError("Enrollment mapping not found")
+            if mapping["enrolled_status"] != "not_registered": raise RuntimeError("Enrollment is already complete")
+            if mapping["last_verified_at"] is None: raise RuntimeError("Fingerprint or face scan has not been verified")
+            connection.execute("UPDATE biometric_person_mappings SET enrolled_status='registered',updated_at=? WHERE id=?", (self._now(),mapping_id))
+            mapping = connection.execute("SELECT * FROM biometric_person_mappings WHERE id=?", (mapping_id,)).fetchone()
+            desired = self._desired_for_mapping(connection,mapping)
+            if not desired["enabled"]: raise RuntimeError("Member must have an active membership before F09 access can be enabled")
+            changed, queued = self._upsert_desired(connection,self._device(connection,device_id),desired)
+            if not queued: raise RuntimeError("F09 access command was not queued")
+            self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_completed",target_type="customer",target_id=str(mapping["person_id"]),metadata={"deviceId":device_id,"deviceUserId":pin})
+            connection.commit(); return AccessRefreshSummary(1,1 if changed else 0,1)
+
     def _open_command(self, connection, device_id: str, device_user_id: str, action: str, payload_json: str):
         return connection.execute(
             "SELECT id FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
@@ -363,6 +420,8 @@ class BiometricAccessSyncService:
     def _wire_preview(command, payload: Mapping[str, object]) -> list[str]:
         base = int(command["protocol_id"]) * 10
         pin = payload.get("pin")
+        if command["action"] == "upsert_user" and payload.get("provision_only"):
+            return [encode_user_update(base + 1, pin=pin, name=payload.get("name"), valid_from=None, valid_until=None)]
         if command["action"] == "upsert_user":
             return [
                 encode_user_update(base + 1, pin=pin, name=payload.get("name"),
@@ -475,6 +534,7 @@ class BiometricAccessSyncService:
                         command_id=command["id"], detail={"wireId": ack.command_id, "returnCode": ack.return_code},
                     )
                     connection.commit()
+                    self._operational_runtime_pins.discard(str(command["device_user_id"]))
                     return {"state": "failed", "commandId": command["id"], "returnCode": ack.return_code}
                 acked_ids.add(ack.command_id)
             complete = expected_ids.issubset(acked_ids)
@@ -509,6 +569,8 @@ class BiometricAccessSyncService:
                         detail={"enabled": enabled, "simulatorOnly": True},
                     )
             connection.commit()
+        if complete:
+            self._operational_runtime_pins.discard(str(command["device_user_id"]))
         return {
             "state": "acked" if complete else "delivered",
             "commandId": command["id"],
@@ -567,7 +629,9 @@ class BiometricAccessSyncService:
             connection.commit()
         reconciliation = self.reconcile_device(device_id, actor_admin_user_id=actor_admin_user_id)
         return {"processed": True, "commandId": command["id"], "action": command["action"],
-                "state": "acked", "wireCommands": wire_commands, "reconciliation": reconciliation}
+                "state": "acked", "wireCommands": wire_commands,
+                "reconciliation": {"checked": reconciliation.checked, "commandsQueued": reconciliation.commands_queued,
+                                   "openCommands": reconciliation.open_commands, "unmanagedReported": reconciliation.unmanaged_reported}}
     def recover_commands(
         self,
         *,

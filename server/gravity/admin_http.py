@@ -954,6 +954,29 @@ def _biometric_simulate(handler: Any, request_id: str, send_body: bool) -> HTTPS
     return _json(handler, HTTPStatus.CREATED, event, request_id, send_body)
 
 
+
+def _biometric_enrollment(handler: Any, person_id: str, action: str, request_id: str, send_body: bool) -> HTTPStatus:
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "biometric.manage")
+    if handler.command in {"GET", "HEAD"} and not action:
+        result = handler.server.biometric_service.enrollment_status(person_id)
+        return _json(handler, HTTPStatus.OK, {"enrollment": result}, request_id, send_body)
+    origin_failure = _same_origin(handler, request_id, send_body)
+    if origin_failure is not None:
+        return origin_failure
+    handler.server.admin_service.require_permission(session, "members.manage")
+    _require_csrf(handler, session)
+    handler._require_empty_body()
+    if action == "start":
+        result = handler.server.biometric_service.start_enrollment(person_id, actor_admin_user_id=session.admin_user_id)
+    elif action == "complete":
+        result = handler.server.biometric_service.complete_enrollment(person_id, actor_admin_user_id=session.admin_user_id)
+    else:
+        return handler._method_not_allowed({"GET", "HEAD", "POST"}, request_id, send_body)
+    return _json(handler, HTTPStatus.OK, {"enrollment": result}, request_id, send_body)
+
 def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bool) -> HTTPStatus | None:
     try:
         if path == "/api/admin/session" and handler.command in {"GET", "HEAD"}:
@@ -980,6 +1003,15 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
             person_id = path.removeprefix("/api/admin/attendance/person/").strip("/")
             if person_id and "/" not in person_id:
                 return _attendance_person(handler, person_id, request_id, send_body)
+        if path.startswith("/api/admin/biometric/enrollment/"):
+            tail = path.removeprefix("/api/admin/biometric/enrollment/").strip("/")
+            parts = tail.split("/") if tail else []
+            if len(parts) in {1,2} and parts[0]:
+                action = parts[1] if len(parts) == 2 else ""
+                allowed = {"GET","HEAD"} if not action else {"POST"}
+                if handler.command in allowed and action in {"", "start", "complete"}:
+                    return _biometric_enrollment(handler, parts[0], action, request_id, send_body)
+                return handler._method_not_allowed(allowed, request_id, send_body)
         if path == "/api/admin/biometric/devices":
             if handler.command in {"GET", "HEAD", "POST"}:
                 return _biometric_devices(handler, request_id, send_body)

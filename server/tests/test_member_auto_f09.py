@@ -1,0 +1,90 @@
+from __future__ import annotations
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from server.gravity.admin import AdminService
+from server.gravity.admin_software import AdminSoftwareService
+from server.gravity.biometric import BiometricService, BiometricValidationError
+from server.gravity.biometric_adms import GravityBiometricAdmsBridge, parse_adms_request
+from server.gravity.config import Settings
+from server.gravity.database import Database
+from server.gravity.membership import MembershipService
+from server.gravity.notification import NotificationService
+
+ROOT=Path(__file__).resolve().parents[2]
+SECRET='member-auto-f09-test-secret-key-long-enough'
+class Clock:
+ def __init__(self,v): self.value=v
+ def __call__(self): return float(self.value)
+
+class MemberAutoF09Tests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=TemporaryDirectory(); t=Path(self.tmp.name)
+  self.settings=Settings.load(root_dir=ROOT,environ={'SECRET_KEY':SECRET,'GRAVITY_DATA_DIR':str(t/'data'),'GRAVITY_LOG_DIR':str(t/'logs'),'GRAVITY_BACKUP_DIR':str(t/'backups'),'APP_BASE_URL':'http://127.0.0.1:8787'})
+  self.settings.ensure_directories(); self.db=Database(self.settings.database_path,self.settings.migrations_dir); self.db.migrate()
+  self.clock=Clock(int(datetime(2026,9,6,18,0,tzinfo=timezone.utc).timestamp())); self.admin=AdminService(self.db,self.settings,clock=self.clock)
+  with self.db.session() as c: c.execute("INSERT INTO admin_users(id,username,password_hash,role,status,encrypted_totp_secret,created_at,updated_at) VALUES ('admin-1','owner','x','owner','active','x',?,?)",(self.clock.value,self.clock.value))
+  self.memberships=MembershipService(self.db,clock=self.clock); self.notifications=NotificationService(self.db,self.memberships,self.settings,clock=self.clock)
+  for pid in ('plan-basic-monthly','plan-pro-monthly','plan-elite-monthly'): self.memberships.update_plan(pid,{'status':'active'},actor_admin_user_id='admin-1')
+  self.software=AdminSoftwareService(self.db,self.memberships,self.admin,self.notifications,clock=self.clock); self.bio=BiometricService(self.db,self.settings,self.admin,clock=self.clock)
+  self.device=self.bio.create_device({'name':'Sim F09','deviceIdentifier':'SIM-ENROLL','deviceSerial':'SIM-ENROLL','connectionMode':'adms','timezone':'Asia/Kolkata'},actor_admin_user_id='admin-1')['device']; self.bridge=GravityBiometricAdmsBridge(self.bio)
+ def tearDown(self): self.tmp.cleanup()
+ def member(self,suffix='10'):
+  return self.software.create_customer_bundle({'displayName':'Auto Member '+suffix,'phone':'+9198765400'+suffix,'planId':'plan-basic-monthly','amountPaidPaise':0,'paymentMethod':'cash'},actor_admin_user_id='admin-1')['customer']
+ def poll(self): return self.bridge.handle(parse_adms_request('GET',f"/iclock/getrequest?SN={self.device['deviceSerial']}"))
+ def ack(self,wire):
+  lines=[]
+  for text in wire.splitlines():
+   cid=int(text.split(':',2)[1]); verb='DATA DELETE' if 'DATA DELETE' in text else 'DATA UPDATE'; lines.append(f'ID={cid}&Return=0&CMD={verb}')
+  return self.bridge.handle(parse_adms_request('POST',f"/iclock/devicecmd?SN={self.device['deviceSerial']}",'\n'.join(lines)))
+ def test_full_enrollment_requires_real_biometric_scan(self):
+  m=self.member('10'); started=self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1'); self.assertEqual(started['phase'],'creating_pin')
+  status,wire=self.poll(); self.assertEqual(status,200); self.assertEqual(len(wire.splitlines()),1); self.assertIn(':DATA UPDATE user ',wire); self.assertNotIn('userauthorize',wire); self.assertNotIn('DATA DELETE',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'waiting_biometric')
+  pin=self.bio.enrollment_status(m['id'])['deviceUserId']
+  self.bio.record_event(self.device['id'],{'deviceUserId':pin,'eventTime':self.clock.value,'verificationType':'fingerprint','attendanceState':'check-in'},source='mock')
+  self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'waiting_biometric')
+  self.clock.value+=5; self.bio.record_event(self.device['id'],{'deviceUserId':pin,'eventTime':self.clock.value,'verificationType':'password','attendanceState':'check-in'},source='adms')
+  self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'waiting_biometric')
+  self.clock.value+=5; self.bio.record_event(self.device['id'],{'deviceUserId':pin,'eventTime':self.clock.value,'verificationType':'face','attendanceState':'check-in'},source='adms')
+  self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'biometric_verified')
+  completed=self.bio.complete_enrollment(m['id'],actor_admin_user_id='admin-1'); self.assertEqual(completed['phase'],'enabling_access')
+  status,wire=self.poll(); self.assertEqual(status,200); self.assertEqual(len(wire.splitlines()),2); self.assertIn('DATA UPDATE userauthorize',wire); self.assertNotIn('DATA DELETE user ',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'complete')
+
+ def test_pin_allocator_never_reuses_historical_numeric_pin(self):
+  m=self.member('11')
+  with self.db.session() as c:
+   c.execute("INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,enabled,synced_at) VALUES ('old-u',?,'507','Old',0,?)",(self.device['id'],self.clock.value))
+   c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES ('old-c',?,?,'510','disable_user','{\"pin\":\"510\",\"enabled\":false}','acked',?)",(self.device['id'],self.device['deviceSerial'],self.clock.value)); c.commit()
+  started=self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1'); self.assertEqual(started['deviceUserId'],'511')
+
+ def test_complete_refuses_before_biometric_verification(self):
+  m=self.member('12'); self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1'); _,wire=self.poll(); self.ack(wire)
+  with self.assertRaises(BiometricValidationError): self.bio.complete_enrollment(m['id'],actor_admin_user_id='admin-1')
+
+if __name__=='__main__': unittest.main()
+
+class RealOperationalEnrollmentTests(MemberAutoF09Tests):
+ def setUp(self):
+  super().setUp()
+  with self.db.session() as c:
+   c.execute("DELETE FROM biometric_devices"); c.commit()
+  from dataclasses import replace
+  self.settings=replace(self.settings,biometric_adms_enabled=True,biometric_adms_operational_outbound_enabled=True)
+  self.bio=BiometricService(self.db,self.settings,self.admin,clock=self.clock)
+  self.device=self.bio.create_device({'name':'Real F09','deviceIdentifier':'1','deviceSerial':'NYU7251400254','connectionMode':'adms','timezone':'Asia/Kolkata'},actor_admin_user_id='admin-1')['device']
+  with self.db.session() as c:
+   c.execute("UPDATE biometric_devices SET status='online',last_seen_at=? WHERE id=?",(self.clock.value,self.device['id'])); c.commit()
+  self.bridge=GravityBiometricAdmsBridge(self.bio)
+ def test_real_operational_provision_is_one_pin_scoped_command(self):
+  m=self.member('13'); status=self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1'); self.assertEqual(status['phase'],'creating_pin')
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertEqual(len(wire.splitlines()),1); self.assertIn('DATA UPDATE user ',wire); self.assertNotIn('userauthorize',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'waiting_biometric')
+ def test_real_operational_refuses_when_any_open_command_exists(self):
+  m=self.member('14')
+  with self.db.session() as c:
+   c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES ('block',?,?,'999','disable_user','{\"pin\":\"999\",\"enabled\":false}','pending',?)",(self.device['id'],self.device['deviceSerial'],self.clock.value)); c.commit()
+  with self.assertRaises(BiometricValidationError): self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')

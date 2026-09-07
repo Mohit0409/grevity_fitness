@@ -2,7 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { admin: null, customers: [], selected: null, detail: null, plans: [], opener: null, accessOpener: null, paymentTarget: null, renewKey: null, paymentKey: null, listRequestId: 0 };
+  const state = { admin: null, customers: [], selected: null, detail: null, plans: [], opener: null, accessOpener: null, paymentTarget: null, renewKey: null, paymentKey: null, listRequestId: 0, f09Timer: null };
   const core = () => window.GravityAdminCore;
 
   function hasPermission(permission) { return core()?.hasPermission(permission) || false; }
@@ -305,19 +305,41 @@
     await window.GravityBiometricAdmin?.focusMappingForPerson?.(member);
   }
 
+  async function refreshF09Enrollment(holder, member) {
+    if (!holder || !member?.id) return;
+    window.clearTimeout(state.f09Timer);
+    holder.replaceChildren();
+    const loading = document.createElement('p'); loading.className = 'field-hint'; loading.textContent = 'Checking F09 setup...'; holder.appendChild(loading);
+    try {
+      const payload = await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(member.id)}`);
+      const item = payload.enrollment || {}; holder.replaceChildren();
+      const pin = item.deviceUserId;
+      const status = document.createElement('p'); status.className = 'field-hint';
+      const labels = { not_started: 'F09 setup has not started.', setup_pending: 'F09 PIN is reserved but still needs to be created on the machine.', creating_pin: `Creating F09 PIN ${pin || ''}...`, waiting_biometric: `F09 PIN ${pin} created. Enroll fingerprint and/or face on the F09, then ask the member to scan once.`, biometric_verified: `Fingerprint/face detected for PIN ${pin}. Ready to enable entrance access.`, enabling_access: `Enabling entrance access for PIN ${pin}...`, complete: `F09 setup complete — PIN ${pin}.`, failed: `F09 PIN ${pin || ''} setup needs retry.` };
+      status.textContent = labels[item.phase] || 'F09 setup status unavailable.'; holder.appendChild(status);
+      const actions = document.createElement('div'); actions.className = 'row-actions';
+      const action = document.createElement('button'); action.type = 'button'; action.className = item.phase === 'biometric_verified' ? 'primary-action' : 'ghost';
+      if (['not_started','setup_pending','failed'].includes(item.phase)) { action.textContent = item.phase === 'failed' ? 'Retry F09 setup' : 'Create F09 PIN'; action.addEventListener('click', () => runEnrollmentAction(member, 'start', action, holder)); actions.appendChild(action); }
+      else if (item.phase === 'biometric_verified') { action.textContent = 'Complete Membership & Enable Access'; action.addEventListener('click', () => runEnrollmentAction(member, 'complete', action, holder)); actions.appendChild(action); }
+      if (!['complete'].includes(item.phase)) { const refresh = document.createElement('button'); refresh.type='button'; refresh.className='ghost'; refresh.textContent='Refresh status'; refresh.addEventListener('click',()=>refreshF09Enrollment(holder,member)); actions.appendChild(refresh); }
+      if (actions.children.length) holder.appendChild(actions);
+      if (['creating_pin','waiting_biometric','enabling_access'].includes(item.phase) && state.selected?.id === member.id && $('customerDrawer')?.open) state.f09Timer = window.setTimeout(() => refreshF09Enrollment(holder, member), 3000);
+    } catch (error) { holder.replaceChildren(); const text=document.createElement('p'); text.className='field-hint'; text.textContent=errorText(error,'edit'); holder.appendChild(text); }
+  }
+
+  async function runEnrollmentAction(member, action, button, holder) {
+    setBusy(button,true,action === 'complete' ? 'Completing...' : 'Creating PIN...');
+    try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(member.id)}/${action}`, { method:'POST' }); await refreshF09Enrollment(holder,member); }
+    catch(error) { core().flash(errorText(error,'edit'),'error'); await refreshF09Enrollment(holder,member); }
+    finally { setBusy(button,false); }
+  }
+
   function renderF09Setup(root, member) {
     const section = document.createElement('section'); section.className = 'profile-section';
-    const head = document.createElement('div'); head.className = 'profile-section-head';
-    const title = document.createElement('h4'); title.textContent = 'F09 access setup'; head.appendChild(title);
-    const note = document.createElement('p'); note.className = 'field-hint';
-    note.textContent = 'Gravity is the member source of truth. Link this member to an F09 PIN here, then enroll fingerprint/face on the F09 device. This screen does not copy or store biometric templates.';
-    section.append(head, note);
-    if (hasPermission('biometric.manage')) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'ghost'; button.textContent = 'Continue to F09 setup';
-      button.addEventListener('click', () => openF09Setup(member));
-      section.appendChild(button);
-    }
-    root.appendChild(section);
+    const head = document.createElement('div'); head.className = 'profile-section-head'; const title=document.createElement('h4'); title.textContent='F09 setup'; head.appendChild(title);
+    const note=document.createElement('p'); note.className='field-hint'; note.textContent='Gravity creates the F09 PIN automatically. Fingerprint/face enrollment stays on the F09 and biometric templates are never copied into Gravity.';
+    const holder=document.createElement('div'); holder.className='mini-history'; section.append(head,note,holder); root.appendChild(section);
+    if (hasPermission('biometric.manage')) refreshF09Enrollment(holder,member); else holder.appendChild(document.createTextNode('Biometric setup requires biometric management permission.'));
   }
 
   function renderCustomerProfile() {
@@ -514,7 +536,7 @@
     $('newStaffJoined').required = staff;
     $('newMemberPreview').hidden = staff;
     $('addPersonTitle').textContent = staff ? 'Add staff' : 'Add member';
-    $('submitNewCustomer').textContent = staff ? 'Add Staff' : 'Add Member';
+    $('submitNewCustomer').textContent = staff ? 'Add Staff' : 'Save & Set Up F09';
     $('addPersonHint').textContent = staff
       ? 'This creates an operational staff record only. It does not grant portal login access.'
       : 'Final membership dates and balances are calculated by the server.';
@@ -556,8 +578,15 @@
         try { await window.GravityReceiptAdmin.uploadPhoto(result.customer.id, photoBlob); }
         catch (_) { photoSaved = false; }
       }
+      let f09Started = false; let f09Error = '';
+      if (personType === 'member' && result.customer?.id && hasPermission('biometric.manage')) {
+        try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(result.customer.id)}/start`, { method: 'POST' }); f09Started = true; }
+        catch (error) { f09Error = errorText(error, 'edit'); }
+      }
       $('addCustomerDialog').close();
-      core().flash(personType === 'staff' ? 'Staff record added without membership or portal access.' : (photoSaved ? 'Member added. WhatsApp Receipt is ready in the member profile and uses the saved mobile number.' : 'Member added, but the photo could not be saved. You can continue using the member record.'), photoSaved ? 'ok' : 'error');
+      if (personType === 'staff') core().flash('Staff record added without membership or portal access.');
+      else if (f09Started) core().flash(photoSaved ? 'Member saved. Gravity is creating the F09 PIN automatically.' : 'Member saved and F09 setup started, but the profile photo could not be saved.', photoSaved ? 'ok' : 'error');
+      else core().flash(`Member saved. ${f09Error || 'Open the member profile to continue F09 setup.'}`, 'error');
       await refreshRelated();
       if (result.customer?.id) await openCustomerById(result.customer.id, state.opener);
     } catch (error) { $('addCustomerError').textContent = errorText(error, 'add'); }

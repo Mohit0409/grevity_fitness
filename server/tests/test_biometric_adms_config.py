@@ -16,6 +16,7 @@ class BiometricAdmsConfigTests(unittest.TestCase):
         self.assertEqual(settings.biometric_adms_port, 8088)
         self.assertEqual(settings.biometric_adms_allowed_ips, ())
         self.assertFalse(settings.biometric_adms_real_outbound_enabled)
+        self.assertFalse(settings.biometric_adms_operational_outbound_enabled)
         self.assertFalse(settings.biometric_adms_batch_outbound_enabled)
         self.assertEqual(settings.biometric_adms_real_outbound_serials, ())
         self.assertEqual(settings.biometric_adms_real_outbound_pins, ())
