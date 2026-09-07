@@ -315,7 +315,7 @@
       const item = payload.enrollment || {}; holder.replaceChildren();
       const pin = item.deviceUserId;
       const status = document.createElement('p'); status.className = 'field-hint';
-      const labels = { not_started: 'F09 setup has not started.', setup_pending: 'F09 PIN is reserved but still needs to be created on the machine.', creating_pin: `Creating F09 PIN ${pin || ''}...`, waiting_biometric: `F09 PIN ${pin} created. Enroll fingerprint and/or face on the F09, then ask the member to scan once.`, biometric_verified: `Fingerprint/face detected for PIN ${pin}. Ready to enable entrance access.`, enabling_access: `Enabling entrance access for PIN ${pin}...`, complete: `F09 setup complete — PIN ${pin}.`, failed: `F09 PIN ${pin || ''} setup needs retry.` };
+      const labels = { not_started: 'F09 setup has not started.', setup_pending: 'F09 PIN is reserved but still needs to be created on the machine.', creating_pin: `Creating F09 PIN ${pin || ''}...`, waiting_biometric: `F09 PIN ${pin} created. Nothing will pop up automatically on the F09. Open the F09 user/enrollment menu for PIN ${pin}, enroll fingerprint and/or face, then ask the member to scan once.`, biometric_verified: `Fingerprint/face detected for PIN ${pin}. Ready to enable entrance access.`, enabling_access: `Enabling entrance access for PIN ${pin}...`, complete: `F09 setup complete — PIN ${pin}.`, failed: `F09 PIN ${pin || ''} setup needs retry.` };
       status.textContent = labels[item.phase] || 'F09 setup status unavailable.'; holder.appendChild(status);
       const actions = document.createElement('div'); actions.className = 'row-actions';
       const action = document.createElement('button'); action.type = 'button'; action.className = item.phase === 'biometric_verified' ? 'primary-action' : 'ghost';
@@ -337,7 +337,7 @@
   function renderF09Setup(root, member) {
     const section = document.createElement('section'); section.className = 'profile-section';
     const head = document.createElement('div'); head.className = 'profile-section-head'; const title=document.createElement('h4'); title.textContent='F09 setup'; head.appendChild(title);
-    const note=document.createElement('p'); note.className='field-hint'; note.textContent='Gravity creates the F09 PIN automatically. Fingerprint/face enrollment stays on the F09 and biometric templates are never copied into Gravity.';
+    const note=document.createElement('p'); note.className='field-hint'; note.textContent='Gravity creates the F09 PIN automatically. The F09 does not open its enrollment screen automatically; use the F09 user/enrollment menu for that PIN. Fingerprint/face enrollment stays on the F09 and biometric templates are never copied into Gravity.';
     const holder=document.createElement('div'); holder.className='mini-history'; section.append(head,note,holder); root.appendChild(section);
     if (hasPermission('biometric.manage')) refreshF09Enrollment(holder,member); else holder.appendChild(document.createTextNode('Biometric setup requires biometric management permission.'));
   }

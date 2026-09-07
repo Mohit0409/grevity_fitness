@@ -1422,6 +1422,7 @@ test('member F09 setup shows automatic PIN, biometric wait, verification and fin
   await expect(drawer).toContainText('F09 setup has not started.');
   await drawer.getByRole('button', { name: 'Create F09 PIN' }).click();
   await expect(drawer).toContainText(/F09 PIN 901 created/);
+  await expect(drawer).toContainText('Nothing will pop up automatically on the F09.');
   fixture.setEnrollmentPhase('cust-asha', 'biometric_verified', '901');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
   await expect(drawer).toContainText('Fingerprint/face detected for PIN 901.');
