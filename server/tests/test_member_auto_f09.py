@@ -158,3 +158,23 @@ class RealOperationalEnrollmentTests(MemberAutoF09Tests):
    self.assertEqual(c.execute("SELECT enabled FROM biometric_access_desired WHERE device_user_id='708'").fetchone()[0],0)
    self.assertEqual(c.execute("SELECT count(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0],0)
   code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('Pin=708',wire); self.assertIn('DATA UPDATE userauthorize',wire); self.assertNotIn('DATA DELETE',wire)
+
+ def test_lifecycle_repairs_stale_acked_command_for_current_desired(self):
+  m=self.member('24'); self._registered_mapping(m,'709',True)
+  with self.db.session() as c:
+   mem=c.execute("SELECT starts_at,ends_at FROM memberships WHERE customer_id=? AND status='active'",(m['id'],)).fetchone()
+   c.execute("UPDATE biometric_access_desired SET valid_from=?,valid_until=? WHERE device_user_id='709'",(mem['starts_at'],mem['ends_at']))
+   stale=self.bio.access_sync._payload_json({'pin':'709','name':m['displayName'],'enabled':False,'valid_from':None,'valid_until':None})
+   c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,return_code,created_at,completed_at) VALUES ('stale-709',?,?, '709','disable_user',?,'acked',0,?,?)",(self.device['id'],self.device['deviceSerial'],stale,self.clock.value,self.clock.value)); c.commit()
+  code,wire=self.poll(); self.assertEqual(code,200); self.assertIn('Pin=709',wire); self.assertIn('DATA UPDATE userauthorize',wire); self.assertNotIn('DATA DELETE',wire)
+  self.assertEqual(self.ack(wire),(200,'OK'))
+
+ def test_lifecycle_does_not_duplicate_current_successful_ack(self):
+  m=self.member('25'); self._registered_mapping(m,'710',True)
+  with self.db.session() as c:
+   mem=c.execute("SELECT starts_at,ends_at FROM memberships WHERE customer_id=? AND status='active'",(m['id'],)).fetchone()
+   c.execute("UPDATE biometric_access_desired SET valid_from=?,valid_until=? WHERE device_user_id='710'",(mem['starts_at'],mem['ends_at']))
+   payload=self.bio.access_sync._payload_json({'pin':'710','name':m['displayName'],'enabled':True,'valid_from':mem['starts_at'],'valid_until':mem['ends_at']})
+   c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,return_code,created_at,completed_at) VALUES ('acked-710',?,?, '710','upsert_user',?,'acked',0,?,?)",(self.device['id'],self.device['deviceSerial'],payload,self.clock.value,self.clock.value)); c.commit()
+  code,wire=self.poll(); self.assertEqual((code,wire),(200,'OK'))
+  with self.db.session() as c: self.assertEqual(c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id='710'").fetchone()[0],1)

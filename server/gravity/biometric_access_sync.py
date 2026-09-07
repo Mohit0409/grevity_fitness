@@ -501,25 +501,40 @@ class BiometricAccessSyncService:
             ).fetchone()
             matches = previous is not None and previous["person_id"] == desired["person_id"] and previous["display_name"] == desired["display_name"] and bool(previous["enabled"]) == bool(desired["enabled"]) and previous["valid_from"] == desired.get("valid_from") and previous["valid_until"] == desired["valid_until"]
             retry_failed = False
+            repair_current = False
             if matches:
+                expected_action = "upsert_user" if bool(desired["enabled"]) else "disable_user"
+                expected_payload = self._payload_json({
+                    "pin": desired["device_user_id"], "name": desired["display_name"],
+                    "enabled": bool(desired["enabled"]),
+                    "valid_from": desired.get("valid_from"), "valid_until": desired["valid_until"],
+                })
                 latest = connection.execute(
-                    "SELECT state,return_code,completed_at,payload_json FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 1",
+                    "SELECT action,state,return_code,completed_at,payload_json FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 1",
                     (device["id"], desired["device_user_id"]),
                 ).fetchone()
-                if latest is not None and latest["state"] == "failed" and int(latest["return_code"] or 0) != 0 and self._now() - int(latest["completed_at"] or 0) >= 300:
-                    payload = loads(latest["payload_json"] or "{}")
-                    retry_failed = bool(payload.get("enabled")) == bool(desired["enabled"])
-                if not retry_failed:
+                current = bool(latest is not None and latest["action"] == expected_action
+                               and latest["payload_json"] == expected_payload)
+                if current and latest["state"] == "acked" and latest["return_code"] is not None and int(latest["return_code"]) == 0:
                     continue
+                if current and latest["state"] == "failed":
+                    if int(latest["return_code"] or 0) != 0 and self._now() - int(latest["completed_at"] or 0) >= 300:
+                        retry_failed = True
+                    else:
+                        continue
+                elif current and latest["state"] in {"pending", "delivered"}:
+                    continue
+                else:
+                    repair_current = True
             if previous is None and not desired["enabled"]:
                 continue
             self._allow_operational_pin(connection, str(device["id"]), str(desired["device_user_id"]))
-            if retry_failed:
+            if retry_failed or repair_current:
                 changed, queued = False, bool(self._queue(connection, device, desired))
             else:
                 changed, queued = self._upsert_desired(connection, device, desired)
             if queued:
-                self._audit(connection, str(device["id"]), "operational_lifecycle", person_id=str(desired["person_id"]), device_user_id=str(desired["device_user_id"]), detail={"enabled": bool(desired["enabled"]), "retryFailed": retry_failed})
+                self._audit(connection, str(device["id"]), "operational_lifecycle", person_id=str(desired["person_id"]), device_user_id=str(desired["device_user_id"]), detail={"enabled": bool(desired["enabled"]), "retryFailed": retry_failed, "repairCurrent": repair_current})
                 return True
         return False
 
