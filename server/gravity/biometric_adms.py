@@ -161,6 +161,31 @@ class GravityBiometricAdmsBridge:
             return 200, "OK"
 
         if request.path == "/iclock/cdata" and request.method == "POST":
+            if str(request.query.get("type") or "").casefold() == "biodata":
+                lines = [line for line in request.body.splitlines() if line.strip()]
+                if len(lines) > 20:
+                    return 413, "too many biometric registration records"
+                accepted = 0
+                for line in lines:
+                    safe = {}
+                    for field in line.split("\t"):
+                        key, sep, value = field.partition("=")
+                        key = key.strip().upper()
+                        if sep and key in {"TYPE", "PIN", "NO", "INDEX", "MAJOR_VER", "MINOR_VER"}:
+                            safe[key] = value.strip()[:128]
+                    try:
+                        bio_type = int(safe.get("TYPE", ""))
+                    except ValueError:
+                        return 400, "invalid BioData biometric type"
+                    pin = safe.get("PIN", "").strip()
+                    if bio_type not in {1, 9} or not pin:
+                        return 400, "unsupported BioData enrollment record"
+                    try:
+                        self.service.access_sync.record_biodata_receipt(device["id"], pin, bio_type)
+                    except ValueError as error:
+                        return 400, str(error)
+                    accepted += 1
+                return 200, f"OK:{accepted}"
             table = str(request.query.get("table") or "").upper()
             if table in {"OPTIONS", "RTSTATE"}:
                 return 200, "OK"

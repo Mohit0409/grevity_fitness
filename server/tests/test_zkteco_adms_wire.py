@@ -46,10 +46,16 @@ class ZKTecoAdmsWireTests(unittest.TestCase):
                 1, pin="101", name="BAD\tNAME", valid_from=None, valid_until=None
             )
 
+    def test_remote_enrollment_encoder_is_capture_only(self) -> None:
+        self.assertEqual(wire.encode_enroll_bio(395, pin="101", biometric_type=1),
+                         "C:395:ENROLL_BIO TYPE=1\tNO=0\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
+        self.assertEqual(wire.encode_enroll_bio(396, pin="101", biometric_type=9),
+                         "C:396:ENROLL_BIO TYPE=9\tNO=0\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
+        with self.assertRaises(ValueError): wire.encode_enroll_bio(397, pin="101", biometric_type=2)
+
     def test_biometric_template_and_user_delete_encoders_do_not_exist(self) -> None:
         self.assertFalse(hasattr(wire, "encode_biodata_update"))
         self.assertFalse(hasattr(wire, "encode_biophoto_update"))
-        self.assertFalse(hasattr(wire, "encode_enroll_bio"))
         self.assertFalse(hasattr(wire, "encode_user_delete"))
 
 

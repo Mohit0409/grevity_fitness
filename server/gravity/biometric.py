@@ -877,22 +877,37 @@ class BiometricService:
             device=self._enrollment_device(connection)
             mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(device["id"],person_id)).fetchone()
             if mapping is None: return {"phase":"not_started","deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":None}
-            commands=connection.execute("SELECT * FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 20",(device["id"],mapping["device_user_id"])).fetchall()
-        provision=None; latest=None
+            commands=connection.execute("SELECT * FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 30",(device["id"],mapping["device_user_id"])).fetchall()
+            biodata_receipts={str(row["command_id"]) for row in connection.execute(
+                "SELECT command_id FROM biometric_access_sync_audit WHERE device_id=? AND device_user_id=? AND stage='remote_biodata_received'",
+                (device["id"],mapping["device_user_id"]),
+            ).fetchall() if row["command_id"]}
+        provision=fingerprint=face=access=None
         for row in commands:
-            latest=latest or row
             try: payload=loads(row["payload_json"] or "{}")
             except ValueError: payload={}
             if payload.get("provision_only") and provision is None: provision=row
-        phase="complete" if mapping["enrolled_status"]=="registered" else "setup_pending"
-        if mapping["enrolled_status"]!="registered":
-            if provision is None: phase="setup_pending"
-            elif provision["state"] in {"pending","delivered"}: phase="creating_pin"
-            elif provision["state"] in {"failed","exhausted"}: phase="failed"
-            elif mapping["last_verified_at"] is not None: phase="biometric_verified"
-            else: phase="waiting_biometric"
-        elif latest is not None and latest["state"] in {"pending","delivered"}: phase="enabling_access"
-        return {"phase":phase,"deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":str(mapping["device_user_id"]),"enrolledStatus":mapping["enrolled_status"],"lastVerifiedAt":mapping["last_verified_at"],"commandState":latest["state"] if latest else None,"returnCode":latest["return_code"] if latest else None}
+            elif int(payload.get("remote_enroll_bio_type") or 0)==1 and fingerprint is None: fingerprint=row
+            elif int(payload.get("remote_enroll_bio_type") or 0)==9 and face is None: face=row
+            elif not payload.get("provision_only") and not payload.get("remote_enroll_bio_type") and row["action"]=="upsert_user" and access is None: access=row
+        phase="setup_pending"; failed_step=None
+        if mapping["enrolled_status"]=="registered":
+            if access is None or access["state"] in {"pending","delivered"}: phase="enabling_access"
+            elif access["state"] in {"failed","exhausted"}: phase="failed"; failed_step="access"
+            elif access["state"]=="acked" and int(access["return_code"] or 0)==0: phase="complete"
+            else: phase="enabling_access"
+        elif provision is None: phase="setup_pending"
+        elif provision["state"] in {"pending","delivered"}: phase="creating_pin"
+        elif provision["state"] in {"failed","exhausted"}: phase="failed"; failed_step="create_pin"
+        elif fingerprint is None: phase="starting_fingerprint"
+        elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and str(fingerprint["id"]) not in biodata_receipts): phase="enrolling_fingerprint"
+        elif fingerprint["state"] in {"failed","exhausted"}: phase="failed"; failed_step="fingerprint"
+        elif face is None: phase="starting_face"
+        elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and str(face["id"]) not in biodata_receipts): phase="enrolling_face"
+        elif face["state"] in {"failed","exhausted"}: phase="failed"; failed_step="face"
+        else: phase="enabling_access"
+        latest=commands[0] if commands else None
+        return {"phase":phase,"failedStep":failed_step,"deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":str(mapping["device_user_id"]),"enrolledStatus":mapping["enrolled_status"],"lastVerifiedAt":mapping["last_verified_at"],"commandState":latest["state"] if latest else None,"returnCode":latest["return_code"] if latest else None}
 
     def start_enrollment(self, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         with self.database.session() as connection:
@@ -909,9 +924,20 @@ class BiometricService:
                 connection.commit(); mapping={"id":mapping_id,"device_id":device["id"],"device_user_id":pin,"enrolled_status":"not_registered"}
             else: connection.commit()
         status=self.enrollment_status(person_id)
-        if status["phase"] in {"complete","creating_pin","waiting_biometric","biometric_verified","enabling_access"}: return status
+        if status["phase"] in {"complete","creating_pin","starting_fingerprint","enrolling_fingerprint","starting_face","enrolling_face","enabling_access"}: return status
+        if status["phase"] == "failed" and status.get("failedStep") == "access":
+            return status
         try:
-            self.access_sync.queue_provision_user(str(mapping["device_id"]),person_id,str(mapping["device_user_id"]),str(person["display_name"] or mapping["device_user_id"]),actor_admin_user_id=actor_admin_user_id)
+            failed_step = status.get("failedStep") if status["phase"] == "failed" else None
+            if failed_step in {"fingerprint", "face"}:
+                self.access_sync.retry_remote_enrollment_step(
+                    str(mapping["device_id"]), person_id, str(mapping["device_user_id"]),
+                    str(person["display_name"] or mapping["device_user_id"]),
+                    biometric_type=1 if failed_step == "fingerprint" else 9,
+                    actor_admin_user_id=actor_admin_user_id,
+                )
+            else:
+                self.access_sync.queue_provision_user(str(mapping["device_id"]),person_id,str(mapping["device_user_id"]),str(person["display_name"] or mapping["device_user_id"]),actor_admin_user_id=actor_admin_user_id)
         except RuntimeError as error:
             raise BiometricValidationError({"enrollment": str(error)}) from error
         return self.enrollment_status(person_id)

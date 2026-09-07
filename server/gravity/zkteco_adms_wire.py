@@ -91,6 +91,23 @@ def encode_user_authorize_delete(command_id: int, *, pin: object) -> str:
     return f"C:{number}:DATA DELETE userauthorize Pin={_pin(pin)}"
 
 
+def encode_enroll_bio(
+    command_id: int, *, pin: object, biometric_type: int, no: int = 0,
+    retry: int = 3, overwrite: bool = True, mode: int = 1,
+) -> str:
+    number = _command_id(command_id)
+    user_pin = _pin(pin)
+    bio_type = int(biometric_type)
+    if bio_type not in {1, 9}:
+        raise ValueError("Gravity remote enrollment supports fingerprint (1) and visible-light face (9) only")
+    if int(no) < 0 or int(no) > 9 or int(retry) < 1 or int(retry) > 9 or int(mode) != 1:
+        raise ValueError("invalid F09 biometric enrollment parameters")
+    return (
+        f"C:{number}:ENROLL_BIO TYPE={bio_type}\tNO={int(no)}\tPIN={user_pin}\t"
+        f"RETRY={int(retry)}\tOVERWRITE={1 if overwrite else 0}\tMODE=1"
+    )
+
+
 def parse_command_ack(text: str) -> AdmsCommandAck:
     fields: dict[str, str] = {}
     for part in str(text).strip().split("&"):
@@ -109,5 +126,5 @@ def parse_command_ack(text: str) -> AdmsCommandAck:
     return AdmsCommandAck(command_id, return_code, command)
 
 
-# Intentionally absent: biometric template, face image, ENROLL_BIO and DATA DELETE user encoders.
-# Gravity will not copy biometric templates or delete device users during migration.
+# Intentionally absent: biometric template/image upload and DATA DELETE user encoders.
+# ENROLL_BIO only tells the F09 to capture locally; Gravity never supplies a biometric template.
