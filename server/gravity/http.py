@@ -47,12 +47,12 @@ from .coaching_http import handle_coaching_request
 from .payment_http import handle_payment_request
 from .firebase_auth import (
     FirebaseAccountDisabled,
-    FirebaseAdminVerifier,
     FirebaseIdentityUnverified,
     FirebaseUnavailable,
     IdentityVerifier,
     InvalidFirebaseToken,
 )
+from .firebase_jwt import FirebaseJwtVerifier
 
 
 LOGGER = logging.getLogger("gravity.http")
@@ -976,7 +976,7 @@ def create_server(
     configured.ensure_directories()
     database = Database(configured.database_path, configured.migrations_dir)
     database.migrate()
-    identity_verifier = verifier or FirebaseAdminVerifier(configured)
+    identity_verifier = verifier or FirebaseJwtVerifier(configured)
     auth_service = AuthService(database, configured, identity_verifier, **({"clock": clock} if clock else {}))
     admin_service = AdminService(database, configured, **({"clock": clock} if clock else {}))
     membership_service = MembershipService(database, **({"clock": clock} if clock else {}))
