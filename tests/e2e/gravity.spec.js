@@ -1411,6 +1411,21 @@ test('add member supports compressed photo receipt sharing and rejects duplicate
   expect(runtimeProblems.filter((problem) => !problem.includes('409 (Conflict)'))).toEqual([]);
 });
 
+test('same-day add member starts membership at local midnight', async ({ page }) => {
+  const fixture = await mockAdminSoftware(page);
+  await page.goto('/admin');
+  await page.locator('#headerAddCustomer').click();
+  await page.locator('#newCustomerName').fill('Same Day Member');
+  await page.locator('#newCustomerMobile').fill('9876500011');
+  const expectedMidnight = await page.evaluate(() => {
+    const now = new Date();
+    return Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime() / 1000);
+  });
+  await page.locator('#submitNewCustomer').click();
+  await expect.poll(() => fixture.createBodies.length).toBe(1);
+  expect(fixture.createBodies[0].startsAt).toBe(expectedMidnight);
+});
+
 test('member F09 setup shows automatic PIN, fingerprint, face and access progression', async ({ page }) => {
   const runtimeProblems = watchRuntime(page);
   const fixture = await mockAdminSoftware(page);

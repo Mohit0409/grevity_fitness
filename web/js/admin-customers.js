@@ -59,6 +59,12 @@
     return Number.isNaN(date.getTime()) ? null : Math.floor(date.getTime() / 1000);
   }
 
+  function membershipStartToUnix(value) {
+    if (!value) return null;
+    const date = new Date(`${value}T00:00:00`);
+    return Number.isNaN(date.getTime()) ? null : Math.floor(date.getTime() / 1000);
+  }
+
   function displayPhone(value) {
     const phone = String(value || '').trim();
     return phone || 'Not available';
@@ -566,7 +572,7 @@
       body.planId = $('newCustomerPlan').value;
       body.amountPaidPaise = toPaise($('newCustomerReceived').value);
       body.paymentMethod = $('newCustomerPaymentMethod').value;
-      const startsAt = dateToUnix($('newCustomerStart').value); if (startsAt) body.startsAt = startsAt;
+      const startsAt = membershipStartToUnix($('newCustomerStart').value); if (startsAt) body.startsAt = startsAt;
     }
     if ($('newCustomerNote').value.trim()) body.note = $('newCustomerNote').value.trim();
     try {
@@ -665,7 +671,7 @@
     event.preventDefault(); if (!state.selected) return;
     const submit = $('submitRenewMembership'); $('renewError').textContent = ''; setBusy(submit, true, 'Renewing...');
     const body = { planId: $('renewPlan').value, amountPaidPaise: toPaise($('renewReceived').value), paymentMethod: $('renewPaymentMethod').value };
-    const startsAt = dateToUnix($('renewStart').value); if (startsAt) body.startsAt = startsAt;
+    const startsAt = membershipStartToUnix($('renewStart').value); if (startsAt) body.startsAt = startsAt;
     if ($('renewNote').value.trim()) body.note = $('renewNote').value.trim();
     try {
       await core().api(`/api/admin/customers/${encodeURIComponent(state.selected.id)}/renew`, { method: 'POST', headers: { 'Idempotency-Key': state.renewKey }, body });
