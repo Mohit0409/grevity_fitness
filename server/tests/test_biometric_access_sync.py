@@ -151,6 +151,30 @@ class BiometricAccessSyncTests(unittest.TestCase):
         rows = self.biometric.access_sync_status(device_id=device["id"])
         self.assertEqual(rows[0]["latestStage"], "device_confirmed")
 
+    def test_deleted_member_refresh_queues_authorization_disable_without_deleting_biometrics(self) -> None:
+        device = self.create_device("SIM-F09-DELETE")
+        member = self.create_member("35")
+        self.map_member(device, member, "135")
+        self.biometric.simulate_access_command(device["id"], actor_admin_user_id="admin-1")
+
+        deleted = self.software.delete_member(member["id"], actor_admin_user_id="admin-1")
+        self.assertEqual(deleted["status"], "deleted")
+        refreshed = self.biometric.refresh_person_access(member["id"], actor_admin_user_id="admin-1")
+        self.assertEqual(refreshed["commandsQueued"], 1)
+        rows = self.biometric.access_sync_status(device_id=device["id"])
+        self.assertFalse(rows[0]["desiredEnabled"])
+        self.assertEqual(rows[0]["command"]["action"], "disable_user")
+        disabled = self.biometric.simulate_access_command(device["id"], actor_admin_user_id="admin-1")
+        self.assertEqual(len(disabled["wireCommands"]), 1)
+        self.assertIn(":DATA DELETE userauthorize Pin=135", disabled["wireCommands"][0])
+        self.assertNotIn("DATA DELETE user ", disabled["wireCommands"][0])
+        with self.database.session() as connection:
+            mapping = connection.execute(
+                "SELECT enabled,enrolled_status FROM biometric_person_mappings WHERE person_id=?",
+                (member["id"],),
+            ).fetchone()
+        self.assertEqual((int(mapping["enabled"]), mapping["enrolled_status"]), (1, "registered"))
+
     def test_real_adms_serial_never_queues_or_executes(self) -> None:
         device = self.create_device("NYU7251400254")
         member = self.create_member("22")

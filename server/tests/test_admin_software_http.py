@@ -485,5 +485,66 @@ class AdminSoftwareHttpTests(unittest.TestCase):
             self.assertIn("idempotencyKey", invalid["fields"])
 
 
+    def test_delete_member_tool_is_owner_only_confirmed_and_reversible(self):
+        with running_server() as (server, base):
+            owner_issue, owner_headers = prepare_owner(server, base)
+            status, created = request_json(
+                base, "/api/admin/customers", method="POST",
+                body=customer_payload(phone="+919876500777", paid=30000), headers=owner_headers,
+            )
+            self.assertEqual(status, 201)
+            customer_id = created["customer"]["id"]
+
+            owner_session = server.admin_service.resolve_session(owner_issue.session_token)
+            admin = server.admin_service.create_admin(
+                owner_session, "manager1", "Gravity!Manager123", "admin"
+            )
+            admin_issue_value = admin_issue(
+                server.admin_service, "manager1", "Gravity!Manager123", admin.totp_secret
+            )
+            admin_headers_value = admin_headers(server, admin_issue_value, base)
+            status, denied = request_json(base, "/api/admin/deleted-members", headers=admin_headers_value)
+            self.assertEqual((status, denied), (403, {"error": "admin_forbidden"}))
+
+            status, invalid = request_json(
+                base, f"/api/admin/customers/{customer_id}/delete", method="POST",
+                body={"confirmCustomerId": "wrong"}, headers=owner_headers,
+            )
+            self.assertEqual(status, 422)
+            self.assertEqual(invalid["error"], "admin_software_validation")
+
+            no_csrf_headers = admin_headers(server, owner_issue, base, include_csrf=False)
+            status, denied = request_json(
+                base, f"/api/admin/customers/{customer_id}/delete", method="POST",
+                body={"confirmCustomerId": customer_id}, headers=no_csrf_headers,
+            )
+            self.assertEqual(status, 403)
+
+            status, deleted = request_json(
+                base, f"/api/admin/customers/{customer_id}/delete", method="POST",
+                body={"confirmCustomerId": customer_id}, headers=owner_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(deleted["customer"]["status"], "deleted")
+            self.assertTrue(deleted["historyPreserved"])
+
+            status, customers = request_json(
+                base, "/api/admin/customers?q=Rahul&personType=member", headers=owner_headers
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(customers["customers"], [])
+            status, archive = request_json(base, "/api/admin/deleted-members?q=Rahul", headers=owner_headers)
+            self.assertEqual(status, 200)
+            self.assertEqual([row["id"] for row in archive["members"]], [customer_id])
+
+            status, restored = request_json(
+                base, f"/api/admin/customers/{customer_id}/restore", method="POST",
+                body={"confirmCustomerId": customer_id}, headers=owner_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(restored["customer"]["status"], "disabled")
+            self.assertEqual(restored["restoredStatus"], "disabled")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -673,3 +673,54 @@ class AdminSoftwareServiceTests(unittest.TestCase):
         self.assertEqual(sum(row["amountPaise"] for row in today), dashboard["stats"]["paymentsReceivedTodayPaise"])
         self.assertEqual(sum(row["amountPaise"] for row in month), dashboard["stats"]["paymentsReceivedThisMonthPaise"])
         self.assertEqual({row["source"] for row in today}, {"manual", "gateway"})
+
+
+    def test_delete_member_archives_operations_preserves_history_and_can_restore_inactive(self) -> None:
+        created = self.create_customer(phone="+919800009001", paid=30000)
+        customer_id = created["customer"]["id"]
+        membership_id = created["membership"]["id"]
+        self.clock.value = int(created["membership"]["endsAt"]) - 6 * 86400
+        self.assertEqual(self.notifications.scan_expiring(7)["created"], 1)
+        with self.database.session() as connection:
+            connection.execute("UPDATE customers SET phone_verified=1 WHERE id=?", (customer_id,))
+            connection.execute(
+                "INSERT INTO customer_sessions(id,customer_id,token_hash,csrf_hash,created_at,last_seen_at,idle_expires_at,absolute_expires_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                ("delete-session", customer_id, "delete-token", "delete-csrf", self.clock.value, self.clock.value,
+                 self.clock.value + 3600, self.clock.value + 7200),
+            )
+            connection.commit()
+
+        deleted = self.service.delete_member(customer_id, actor_admin_user_id="admin-1")
+        self.assertEqual(deleted["status"], "deleted")
+        self.assertFalse(deleted["phoneVerified"])
+        self.assertEqual(self.service.list_customers(person_type="member"), [])
+        self.assertEqual(self.service.dashboard()["stats"]["totalCustomers"], 0)
+        archived = self.service.list_deleted_members(query="Rahul")
+        self.assertEqual([row["id"] for row in archived], [customer_id])
+        self.assertEqual(archived[0]["membership"]["id"], membership_id)
+        with self.database.session() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM memberships WHERE customer_id=?", (customer_id,)).fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM membership_payments WHERE membership_id=?", (membership_id,)).fetchone()[0], 1)
+            session = connection.execute("SELECT revoked_at,revoke_reason FROM customer_sessions WHERE id='delete-session'").fetchone()
+            reminder = connection.execute("SELECT state FROM notification_reminders WHERE customer_id=?", (customer_id,)).fetchone()
+            audit = connection.execute("SELECT action FROM admin_audit_log WHERE target_id=? ORDER BY created_at DESC LIMIT 1", (customer_id,)).fetchone()
+        self.assertIsNotNone(session["revoked_at"])
+        self.assertEqual(session["revoke_reason"], "admin_deleted")
+        self.assertEqual(reminder["state"], "suppressed")
+        self.assertEqual(audit["action"], "member_deleted")
+
+        restored = self.service.restore_deleted_member(customer_id, actor_admin_user_id="admin-1")
+        self.assertEqual(restored["status"], "disabled")
+        self.assertEqual(self.service.list_deleted_members(), [])
+        listed = self.service.list_customers(person_type="member", customer_status="disabled")
+        self.assertEqual([row["id"] for row in listed], [customer_id])
+
+    def test_delete_member_rejects_staff_records(self) -> None:
+        staff = self.service.create_customer_bundle(
+            {"personType": "staff", "displayName": "Delete Guard Staff", "phone": "+919800009002",
+             "designation": "trainer", "status": "active"},
+            actor_admin_user_id="admin-1",
+        )
+        with self.assertRaises(AdminSoftwareValidationError):
+            self.service.delete_member(staff["customer"]["id"], actor_admin_user_id="admin-1")

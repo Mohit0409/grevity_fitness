@@ -1043,7 +1043,7 @@ async function mockAdminSoftware(page, options = {}) {
     const params = new URL(route.request().url()).searchParams; const q = (params.get('q') || '').toLowerCase(); customerQueries.push(q); const status = params.get('status') || ''; const personType = params.get('personType') || ''; const membershipStatus = params.get('membershipStatus') || ''; const planId = params.get('planId') || ''; const joinedFrom = Number(params.get('joinedFrom') || 0);
     const delay = Number(customerDelays[q] || 0); if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     if (customerMode === 'error') return json(route, 503, { error: 'temporary_failure' });
-    let rows = customers.filter((customer) => {
+    let rows = customers.filter((customer) => customer.status !== 'deleted').filter((customer) => {
       const membershipNumbers = (memberships[customer.id] || []).map((item) => item.membershipNumber).join(' ');
       const searchable = `${customer.displayName} ${customer.phone || ''} ${customer.designation || ''} ${membershipNumbers}`.toLowerCase();
       return (!q || searchable.includes(q)) && (!status || customer.status === status) && (!personType || customer.personType === personType) && (!joinedFrom || customer.joinedAt >= joinedFrom);
@@ -1052,6 +1052,37 @@ async function mockAdminSoftware(page, options = {}) {
     if (planId) rows = rows.filter((item) => item.membership?.planId === planId);
     const limit = Math.max(1, Math.min(Number(params.get('limit') || 200), 200));
     return json(route, 200, { customers: customerMode === 'empty' ? [] : rows.slice(0, limit) });
+  });
+
+  await page.route(/\/api\/admin\/deleted-members(?:\?.*)?$/, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const q = (params.get('q') || '').toLowerCase();
+    const rows = customers.filter((customer) => customer.status === 'deleted' && customer.personType === 'member').filter((customer) => {
+      const membershipNumbers = (memberships[customer.id] || []).map((item) => item.membershipNumber).join(' ');
+      return !q || `${customer.displayName} ${customer.phone || ''} ${membershipNumbers}`.toLowerCase().includes(q);
+    }).map((customer) => ({ ...customer, deletedAt: customer.deletedAt || now, membership: currentForList(customer.id) }));
+    return json(route, 200, { members: rows.slice(0, 200) });
+  });
+
+  await page.route(/\/api\/admin\/customers\/[^/]+\/delete$/, (route) => {
+    const customerId = decodeURIComponent(new URL(route.request().url()).pathname.split('/').slice(-2)[0]);
+    const customer = findCustomer(customerId);
+    if (!customer || customer.status === 'deleted') return json(route, 404, { error: 'admin_software_not_found' });
+    if (customer.personType !== 'member') return json(route, 422, { error: 'admin_software_validation', fields: { member: 'Only member records can be deleted here' } });
+    const body = route.request().postDataJSON();
+    if (body.confirmCustomerId !== customerId) return json(route, 422, { error: 'admin_software_validation', fields: { confirmation: 'Delete confirmation does not match this member' } });
+    customer.status = 'deleted'; customer.phoneVerified = false; customer.deletedAt = now;
+    return json(route, 200, { customer: { ...customer }, accessSync: { checked: 1, changed: 1, commandsQueued: 1 }, historyPreserved: true });
+  });
+
+  await page.route(/\/api\/admin\/customers\/[^/]+\/restore$/, (route) => {
+    const customerId = decodeURIComponent(new URL(route.request().url()).pathname.split('/').slice(-2)[0]);
+    const customer = findCustomer(customerId);
+    if (!customer || customer.status !== 'deleted' || customer.personType !== 'member') return json(route, 404, { error: 'admin_software_not_found' });
+    const body = route.request().postDataJSON();
+    if (body.confirmCustomerId !== customerId) return json(route, 422, { error: 'admin_software_validation', fields: { confirmation: 'Restore confirmation does not match this member' } });
+    customer.status = 'disabled'; customer.phoneVerified = false; delete customer.deletedAt;
+    return json(route, 200, { customer: { ...customer }, accessSync: { checked: 1, changed: 0, commandsQueued: 0 }, restoredStatus: 'disabled' });
   });
 
   await page.route(/\/api\/admin\/customers\/[^/]+\/renew$/, async (route) => {
@@ -1307,6 +1338,69 @@ test('people workspace supports member search filters detail history and status 
   await expect(page.locator('#customerDrawerMeta')).toContainText('+919900001234');
   expect(fixture.editBodies.length).toBeGreaterThanOrEqual(4);
   await expectNoSeriousA11yFailures(page);
+  expect(runtimeProblems).toEqual([]);
+});
+
+test('owner Delete Member tool archives a member and can safely restore them inactive', async ({ page }) => {
+  test.setTimeout(60_000);
+  const runtimeProblems = watchRuntime(page);
+  const fixture = await mockAdminSoftware(page);
+  const now = Math.floor(Date.now() / 1000); const day = 86400;
+  fixture.memberships['cust-ravi'] = [{
+    ...fixture.memberships['cust-ravi'][0], status: 'expired', endsAt: now - day, daysRemaining: 0,
+  }];
+
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto('/admin');
+  await page.locator('#advancedNav > summary').click();
+  await expect(page.locator('#deleteMembersNav')).toBeVisible();
+  await page.locator('#deleteMembersNav').click();
+  await expect(page.locator('#viewTitle')).toHaveText('Delete Member');
+  await expect(page.locator('#deleteMembersView')).toContainText('Safe deletion preserves history');
+  await expect(page.locator('#deleteMemberFilter')).toHaveValue('expired');
+  await expect(page.locator('#deleteMembersBody')).toContainText('Ravi Patel');
+  await expect(page.locator('#deleteMembersBody')).not.toContainText('Asha Sharma');
+
+  const raviRow = page.locator('#deleteMembersBody tr').filter({ hasText: 'Ravi Patel' });
+  await raviRow.getByRole('button', { name: 'Delete member' }).click();
+  const dialog = page.locator('#deleteMemberDialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Ravi Patel');
+  await expect(dialog).toContainText('+919812345678');
+  await expect(dialog).toContainText('1 Month');
+  await page.locator('#deleteMemberAcknowledge').check();
+  await page.locator('#confirmDeleteMember').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#flash')).toContainText('F09 access is being disabled');
+  await expect(page.locator('#deleteMembersBody')).not.toContainText('Ravi Patel');
+  expect(fixture.customers.find((item) => item.id === 'cust-ravi').status).toBe('deleted');
+  expect(fixture.memberships['cust-ravi']).toHaveLength(1);
+
+  await page.locator('#deletedMembersArchive > summary').click();
+  await expect(page.locator('#deletedMembersBody')).toContainText('Ravi Patel');
+  await expect(page.locator('#deletedMembersBody')).toContainText('1 Month');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('members'));
+  await page.locator('#memberSearch').fill('Ravi');
+  await expect(page.locator('#membersBody')).not.toContainText('Ravi Patel');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('deleteMembers'));
+  if (!(await page.locator('#deletedMembersArchive').evaluate((node) => node.open))) {
+    await page.locator('#deletedMembersArchive > summary').click();
+  }
+  const deletedRow = page.locator('#deletedMembersBody tr').filter({ hasText: 'Ravi Patel' });
+  await deletedRow.getByRole('button', { name: 'Restore as inactive' }).click();
+  await expect(page.locator('#flash')).toContainText('restored as inactive');
+  await expect(page.locator('#deletedMembersBody')).not.toContainText('Ravi Patel');
+  expect(fixture.customers.find((item) => item.id === 'cust-ravi').status).toBe('disabled');
+
+  await page.evaluate(() => window.GravityAdminCore.openView('members'));
+  await page.locator('#customerStatusFilter').selectOption('disabled');
+  await page.locator('#memberSearch').fill('Ravi');
+  await expect(page.locator('#membersBody')).toContainText('Ravi Patel');
+  await expect(page.locator('#membersBody')).toContainText('inactive');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoOverflow(page);
   expect(runtimeProblems).toEqual([]);
 });
 

@@ -460,6 +460,69 @@ def _customers(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     return _json(handler, HTTPStatus.CREATED, result, request_id, send_body)
 
 
+def _deleted_members(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "members.delete")
+    params = parse_qs(urlsplit(handler.path).query)
+    rows = handler.server.admin_software_service.list_deleted_members(
+        query=params.get("q", [""])[0],
+        limit=params.get("limit", ["200"])[0],
+    )
+    return _json(handler, HTTPStatus.OK, {"members": rows}, request_id, send_body)
+
+
+def _customer_delete(handler: Any, customer_id: str, request_id: str, send_body: bool) -> HTTPStatus:
+    origin_failure = _same_origin(handler, request_id, send_body)
+    if origin_failure is not None:
+        return origin_failure
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "members.delete")
+    _require_csrf(handler, session)
+    payload = handler._json_body(maximum=ADMIN_JSON_LIMIT)
+    if str(payload.get("confirmCustomerId", "")) != customer_id:
+        raise AdminSoftwareValidationError({"confirmation": "Delete confirmation does not match this member"})
+    customer = handler.server.admin_software_service.delete_member(
+        customer_id, actor_admin_user_id=session.admin_user_id
+    )
+    access = handler.server.biometric_service.refresh_person_access(
+        customer_id, actor_admin_user_id=session.admin_user_id
+    )
+    return _json(
+        handler, HTTPStatus.OK,
+        {"customer": customer, "accessSync": access, "historyPreserved": True},
+        request_id, send_body,
+    )
+
+
+def _customer_restore(handler: Any, customer_id: str, request_id: str, send_body: bool) -> HTTPStatus:
+    origin_failure = _same_origin(handler, request_id, send_body)
+    if origin_failure is not None:
+        return origin_failure
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "members.delete")
+    _require_csrf(handler, session)
+    payload = handler._json_body(maximum=ADMIN_JSON_LIMIT)
+    if str(payload.get("confirmCustomerId", "")) != customer_id:
+        raise AdminSoftwareValidationError({"confirmation": "Restore confirmation does not match this member"})
+    customer = handler.server.admin_software_service.restore_deleted_member(
+        customer_id, actor_admin_user_id=session.admin_user_id
+    )
+    access = handler.server.biometric_service.refresh_person_access(
+        customer_id, actor_admin_user_id=session.admin_user_id
+    )
+    return _json(
+        handler, HTTPStatus.OK,
+        {"customer": customer, "accessSync": access, "restoredStatus": "disabled"},
+        request_id, send_body,
+    )
+
+
 def _member_status(handler: Any, customer_id: str, request_id: str, send_body: bool) -> HTTPStatus:
     origin_failure = _same_origin(handler, request_id, send_body)
     if origin_failure is not None:
@@ -1087,6 +1150,22 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
             if handler.command in {"GET", "HEAD", "POST"}:
                 return _customers(handler, request_id, send_body)
             return handler._method_not_allowed({"GET", "HEAD", "POST"}, request_id, send_body)
+        if path == "/api/admin/deleted-members":
+            if handler.command in {"GET", "HEAD"}:
+                return _deleted_members(handler, request_id, send_body)
+            return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
+        if path.startswith("/api/admin/customers/") and path.endswith("/delete"):
+            customer_id = path.removeprefix("/api/admin/customers/").removesuffix("/delete").strip("/")
+            if customer_id and "/" not in customer_id:
+                if handler.command == "POST":
+                    return _customer_delete(handler, customer_id, request_id, send_body)
+                return handler._method_not_allowed({"POST"}, request_id, send_body)
+        if path.startswith("/api/admin/customers/") and path.endswith("/restore"):
+            customer_id = path.removeprefix("/api/admin/customers/").removesuffix("/restore").strip("/")
+            if customer_id and "/" not in customer_id:
+                if handler.command == "POST":
+                    return _customer_restore(handler, customer_id, request_id, send_body)
+                return handler._method_not_allowed({"POST"}, request_id, send_body)
         if path.startswith("/api/admin/customers/") and path.endswith("/photo"):
             customer_id = path.removeprefix("/api/admin/customers/").removesuffix("/photo").strip("/")
             if customer_id and "/" not in customer_id:

@@ -72,7 +72,7 @@ class BiometricAccessSyncService:
         )
     def _desired_for_mapping(self, connection, mapping):
         person = connection.execute(
-            "SELECT id,display_name,person_type,status FROM customers WHERE id=? AND status!='deleted'",
+            "SELECT id,display_name,person_type,status FROM customers WHERE id=?",
             (mapping["person_id"],),
         ).fetchone()
         if person is None:

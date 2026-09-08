@@ -539,6 +539,145 @@ class AdminSoftwareService:
             connection.commit()
         return self._safe_customer(row)
 
+    def list_deleted_members(self, *, query: str = "", limit: int = 200) -> list[dict[str, object]]:
+        needle = query.strip().casefold()[:100]
+        pattern = f"%{needle}%"
+        bounded_limit = _bounded_limit(limit, 200)
+        membership_order = (
+            "CASE status WHEN 'active' THEN 0 WHEN 'scheduled' THEN 1 "
+            "WHEN 'expired' THEN 2 ELSE 3 END,ends_at DESC,created_at DESC,id"
+        )
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self.membership_service._reconcile_connection(connection)
+            rows = connection.execute(
+                "SELECT c.id,c.status,c.display_name,c.email,c.phone_e164,c.phone_verified,c.person_type,c.joined_at,"
+                "c.staff_designation,c.admin_note,c.created_at,c.updated_at,c.last_login_at "
+                "FROM customers c WHERE c.status='deleted' AND c.person_type='member' "
+                "AND (?='' OR lower(COALESCE(c.display_name,'')) LIKE ? OR COALESCE(c.phone_e164,'') LIKE ? "
+                "OR EXISTS(SELECT 1 FROM memberships search_m WHERE search_m.customer_id=c.id "
+                "AND lower(COALESCE(search_m.membership_number,'')) LIKE ?)) "
+                "ORDER BY c.updated_at DESC,c.display_name COLLATE NOCASE,c.id LIMIT ?",
+                (needle, pattern, pattern, pattern, bounded_limit),
+            ).fetchall()
+            customer_ids = [str(row["id"]) for row in rows]
+            selected_memberships: dict[str, object] = {}
+            if customer_ids:
+                placeholders = ",".join("?" for _ in customer_ids)
+                membership_rows = connection.execute(
+                    f"SELECT * FROM memberships WHERE customer_id IN ({placeholders}) "
+                    f"ORDER BY customer_id,{membership_order}",
+                    customer_ids,
+                ).fetchall()
+                for membership in membership_rows:
+                    selected_memberships.setdefault(str(membership["customer_id"]), membership)
+            now = self._now()
+            result: list[dict[str, object]] = []
+            for row in rows:
+                item = self._safe_customer(row)
+                item["deletedAt"] = int(row["updated_at"])
+                membership = selected_memberships.get(str(row["id"]))
+                item["membership"] = (
+                    self.membership_service._safe_membership(membership, now=now)
+                    if membership is not None else None
+                )
+                result.append(item)
+            connection.commit()
+        return result
+
+    def delete_member(self, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        now = self._now()
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+                (customer_id,),
+            ).fetchone()
+            if row is None or row["status"] == "deleted":
+                connection.rollback()
+                raise AdminSoftwareNotFound("Member not found")
+            if row["person_type"] != "member":
+                connection.rollback()
+                raise AdminSoftwareValidationError({"member": "Only member records can be deleted here"})
+            incomplete = connection.execute(
+                "SELECT device_user_id FROM biometric_person_mappings "
+                "WHERE person_id=? AND enabled=1 AND enrolled_status='not_registered' LIMIT 1",
+                (customer_id,),
+            ).fetchone()
+            if incomplete is not None:
+                connection.rollback()
+                raise AdminSoftwareConflict(
+                    f"F09 setup for PIN {incomplete['device_user_id']} is incomplete. Finish that setup before deleting this member."
+                )
+            previous_status = str(row["status"])
+            connection.execute(
+                "UPDATE customers SET status='deleted',phone_verified=0,updated_at=? WHERE id=?",
+                (now, customer_id),
+            )
+            connection.execute(
+                "UPDATE customer_sessions SET revoked_at=?,revoke_reason='admin_deleted' "
+                "WHERE customer_id=? AND revoked_at IS NULL",
+                (now, customer_id),
+            )
+            connection.execute(
+                "UPDATE notification_reminders SET state='suppressed',updated_at=? "
+                "WHERE customer_id=? AND state='pending'",
+                (now, customer_id),
+            )
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "member_deleted",
+                target_type="customer", target_id=customer_id,
+                metadata={"previousStatus": previous_status, "historyPreserved": True},
+            )
+            deleted = connection.execute(
+                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+                (customer_id,),
+            ).fetchone()
+            connection.commit()
+        return self._safe_customer(deleted)
+
+    def restore_deleted_member(self, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        now = self._now()
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+                (customer_id,),
+            ).fetchone()
+            if row is None or row["status"] != "deleted" or row["person_type"] != "member":
+                connection.rollback()
+                raise AdminSoftwareNotFound("Deleted member not found")
+            phone = row["phone_e164"]
+            if phone and connection.execute(
+                "SELECT 1 FROM customers WHERE phone_e164=? AND status!='deleted' AND id<>? LIMIT 1",
+                (phone, customer_id),
+            ).fetchone() is not None:
+                connection.rollback()
+                raise AdminSoftwareConflict("Another person now uses this mobile number")
+            try:
+                connection.execute(
+                    "UPDATE customers SET status='disabled',phone_verified=0,updated_at=? WHERE id=?",
+                    (now, customer_id),
+                )
+            except sqlite3.IntegrityError as error:
+                connection.rollback()
+                raise AdminSoftwareConflict("Another person now uses this mobile number") from error
+            self.admin_service._audit(
+                connection, actor_admin_user_id, "member_restored",
+                target_type="customer", target_id=customer_id,
+                metadata={"restoredStatus": "disabled"},
+            )
+            restored = connection.execute(
+                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+                (customer_id,),
+            ).fetchone()
+            connection.commit()
+        return self._safe_customer(restored)
+
     def list_payments(
         self,
         *,

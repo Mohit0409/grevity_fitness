@@ -249,9 +249,9 @@
   }
 
   async function showView(view) {
-    const allowed = new Set(['dashboard', 'attendance', 'enquiries', 'members', 'memberships', 'fees', 'coaching', 'biometric', 'notifications', 'readiness', 'admins', 'audit']);
+    const allowed = new Set(['dashboard', 'attendance', 'enquiries', 'members', 'memberships', 'fees', 'coaching', 'biometric', 'notifications', 'readiness', 'admins', 'deleteMembers', 'audit']);
     state.view = allowed.has(view) ? view : 'dashboard';
-    const titles = { dashboard: 'Home', attendance: 'Attendance', enquiries: 'Enquiries', members: 'People', memberships: 'Memberships', fees: 'Fees', coaching: 'Coaching', biometric: 'Biometric Devices', notifications: 'Follow-ups', readiness: 'Readiness', admins: 'Team access', audit: 'Audit trail' };
+    const titles = { dashboard: 'Home', attendance: 'Attendance', enquiries: 'Enquiries', members: 'People', memberships: 'Memberships', fees: 'Fees', coaching: 'Coaching', biometric: 'Biometric Devices', notifications: 'Follow-ups', readiness: 'Readiness', admins: 'Team access', deleteMembers: 'Delete Member', audit: 'Audit trail' };
     document.querySelectorAll('.view').forEach((node) => { node.hidden = node.id !== `${state.view}View`; });
     document.querySelectorAll('nav [data-view]').forEach((node) => node.classList.toggle('active', node.dataset.view === state.view));
     $('viewTitle').textContent = titles[state.view];
@@ -271,6 +271,7 @@
     if (state.view === 'notifications' && $('automaticMessagingPanel')?.open && window.GravityNotificationAdmin) await window.GravityNotificationAdmin.renderWorkspace();
     if (state.view === 'readiness' && window.GravityReadinessAdmin) await window.GravityReadinessAdmin.renderWorkspace();
     if (state.view === 'admins') await renderAdmins();
+    if (state.view === 'deleteMembers' && window.GravityDeleteMembersAdmin) await window.GravityDeleteMembersAdmin.renderWorkspace();
     if (state.view === 'audit' && window.GravityAuditAdmin) await window.GravityAuditAdmin.renderWorkspace();
   }
 
@@ -278,6 +279,7 @@
     state.admin = admin;
     $('adminIdentity').textContent = `${admin.username} · ${admin.role}`;
     $('adminsNav').hidden = admin.role !== 'owner';
+    $('deleteMembersNav').hidden = !hasPermission('members.delete');
     $('newAdmin').hidden = admin.role !== 'owner';
     $('auditNav').hidden = !hasPermission('audit.read');
     $('attendanceNav').hidden = !hasPermission('attendance.view');
@@ -303,6 +305,7 @@
     window.GravityNotificationAdmin?.setAdmin(admin);
     window.GravityReadinessAdmin?.setAdmin(admin);
     window.GravityBiometricAdmin?.setAdmin(admin);
+    window.GravityDeleteMembersAdmin?.setAdmin(admin);
     setAuthScreen('app');
     await showView('dashboard');
   }
