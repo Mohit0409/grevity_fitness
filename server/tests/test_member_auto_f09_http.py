@@ -22,10 +22,10 @@ class MemberAutoF09HttpTests(unittest.TestCase):
    _,headers=prepare_owner(server,base)
    status,created=request_json(base,'/api/admin/customers',method='POST',body=customer_payload(phone='+919876543218'),headers=headers); self.assertEqual(status,201); person=created['customer']['id']
    status,device=request_json(base,'/api/admin/biometric/devices',method='POST',body={'name':'Enrollment Simulator','vendor':'zkteco','model':'F09','deviceIdentifier':'sim-http-finger','deviceSerial':'SIM-HTTP-FINGER','connectionMode':'adms','timezone':'Asia/Kolkata'},headers=headers); self.assertEqual(status,201); did=device['device']['id']
-   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}/start',method='POST',body={'mode':'fingerprint'},headers=headers); self.assertEqual(status,200); self.assertEqual(payload['enrollment']['enrollmentMode'],'fingerprint')
+   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}/start',method='POST',body={'mode':'fingerprint','fingerNo':6},headers=headers); self.assertEqual(status,200); self.assertEqual((payload['enrollment']['enrollmentMode'],payload['enrollment']['fingerNo']),('fingerprint',6))
    request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers)
-   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual(payload['enrollment']['phase'],'enrolling_fingerprint')
-   status,payload=request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers); self.assertTrue(all('TYPE=9' not in line for line in payload['wireCommands']))
+   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual((payload['enrollment']['phase'],payload['enrollment']['fingerNo']),('enrolling_fingerprint',6))
+   status,payload=request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers); self.assertTrue(all('TYPE=9' not in line for line in payload['wireCommands'])); self.assertTrue(any('TYPE=1' in line and '\tNO=6\t' in line for line in payload['wireCommands']))
    status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual(payload['enrollment']['phase'],'enabling_access')
 
 if __name__=='__main__': unittest.main()

@@ -1479,7 +1479,10 @@ test('add member supports compressed photo receipt sharing and rejects duplicate
   await page.locator('#newCustomerReceived').fill('300');
   await page.locator('#newCustomerPaymentMethod').selectOption('upi');
   await page.locator('#newCustomerNote').fill('Reception onboarding');
-  await expect(page.locator('#newCustomerPhoto')).toBeVisible();
+  await expect(page.locator('#takeNewCustomerPhoto')).toBeVisible();
+  await expect(page.locator('#chooseNewCustomerPhoto')).toBeVisible();
+  await expect(page.locator('#newCustomerPhotoCamera')).toHaveAttribute('capture', 'environment');
+  await expect(page.locator('#newCustomerPhoto')).not.toHaveAttribute('capture');
   const photoBuffer = await page.screenshot({ type: 'png' });
   await page.locator('#newCustomerPhoto').setInputFiles({ name: 'member.png', mimeType: 'image/png', buffer: photoBuffer });
   await page.locator('#newCustomerStart').fill('2026-01-31');
@@ -1541,11 +1544,12 @@ test('same-day add member starts membership at local midnight', async ({ page })
     return Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime() / 1000);
   });
   await expect(page.locator('#newCustomerBiometricMode')).toHaveValue('fingerprint');
+  await page.locator('#newCustomerFingerNo').selectOption('7');
   await page.locator('#submitNewCustomer').click();
   await expect.poll(() => fixture.createBodies.length).toBe(1);
   expect(fixture.createBodies[0].startsAt).toBe(expectedMidnight);
   await expect.poll(() => fixture.enrollmentStartBodies.length).toBe(1);
-  expect(fixture.enrollmentStartBodies[0].mode).toBe('fingerprint');
+  expect(fixture.enrollmentStartBodies[0]).toMatchObject({ mode: 'fingerprint', fingerNo: 7 });
 });
 
 test('member F09 setup supports fingerprint-only and safe finish-with-fingerprint recovery', async ({ page }) => {
@@ -1591,6 +1595,22 @@ test('add member exposes fingerprint, face and both F09 choices', async ({ page 
   await expect(select.locator('option').nth(0)).toHaveText('Fingerprint only (recommended)');
   await expect(select.locator('option').nth(1)).toHaveText('Face only');
   await expect(select.locator('option').nth(2)).toHaveText('Fingerprint + face');
+  const finger = page.locator('#newCustomerFingerNo');
+  await expect(finger).toHaveValue('6');
+  await expect(finger.locator('option')).toHaveCount(10);
+  await expect(page.locator('#newCustomerFingerField')).toBeVisible();
+  const cameraChooserPromise = page.waitForEvent('filechooser');
+  await page.locator('#takeNewCustomerPhoto').click();
+  const cameraChooser = await cameraChooserPromise;
+  expect(await cameraChooser.element().getAttribute('id')).toBe('newCustomerPhotoCamera');
+  const galleryChooserPromise = page.waitForEvent('filechooser');
+  await page.locator('#chooseNewCustomerPhoto').click();
+  const galleryChooser = await galleryChooserPromise;
+  expect(await galleryChooser.element().getAttribute('id')).toBe('newCustomerPhoto');
+  await select.selectOption('face');
+  await expect(page.locator('#newCustomerFingerField')).toBeHidden();
+  await select.selectOption('both');
+  await expect(page.locator('#newCustomerFingerField')).toBeVisible();
 });
 
 test('staff records stay separate from memberships, fees, follow-ups and portal access', async ({ page }) => {

@@ -1087,7 +1087,8 @@ def _biometric_enrollment(handler: Any, person_id: str, action: str, request_id:
     if action == "start":
         payload = handler._json_body(maximum=ADMIN_JSON_LIMIT) if handler._content_length() else {}
         result = handler.server.biometric_service.start_enrollment(
-            person_id, enrollment_mode=payload.get("mode"), actor_admin_user_id=session.admin_user_id
+            person_id, enrollment_mode=payload.get("mode"), finger_no=payload.get("fingerNo"),
+            actor_admin_user_id=session.admin_user_id
         )
     elif action == "complete":
         handler._require_empty_body()

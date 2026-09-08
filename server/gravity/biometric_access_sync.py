@@ -136,20 +136,23 @@ class BiometricAccessSyncService:
             raise RuntimeError("Operational F09 access requires zero open commands")
         self._operational_runtime_pins.add(pin)
 
-    def queue_provision_user(self, device_id: str, person_id: str, pin: str, name: str, *, enrollment_mode: str = "both", actor_admin_user_id: str) -> str:
+    def queue_provision_user(self, device_id: str, person_id: str, pin: str, name: str, *, enrollment_mode: str = "both", finger_no: int = 0, actor_admin_user_id: str) -> str:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._allow_operational_pin(connection, device_id, pin)
             device = self._device(connection, device_id)
             command_id = uuid4().hex
+            selected_finger_no = int(finger_no)
+            if selected_finger_no < 0 or selected_finger_no > 9:
+                raise RuntimeError("F09 fingerprint finger is invalid")
             payload = {"pin": pin, "name": name, "enabled": False, "valid_from": None, "valid_until": None,
                        "provision_only": True, "person_id": person_id, "enrollment_mode": enrollment_mode,
-                       "enrollment_actor_admin_user_id": actor_admin_user_id}
+                       "finger_no": selected_finger_no, "enrollment_actor_admin_user_id": actor_admin_user_id}
             connection.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES (?,?,?,?,? ,?,'pending',?)",
                 (command_id,device_id,device["device_serial"],pin,"upsert_user",self._payload_json(payload),self._now()))
             if not self._simulator_device(device): self._real_runtime_command_ids.add(command_id)
             self._audit(connection,device_id,"desired",person_id=person_id,device_user_id=pin,command_id=command_id,detail={"action":"provision_user","provisionOnly":True,"simulatorOnly":self._simulator_device(device)})
-            self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_provision_queued",target_type="customer",target_id=person_id,metadata={"deviceId":device_id,"deviceUserId":pin})
+            self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_provision_queued",target_type="customer",target_id=person_id,metadata={"deviceId":device_id,"deviceUserId":pin,"fingerNo":selected_finger_no})
             connection.commit(); return command_id
 
     def queue_delete_person_user(self, connection, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
@@ -203,11 +206,14 @@ class BiometricAccessSyncService:
         return {"mapped": True, "queued": True, "deviceUserId": pin, "commandId": command_id, "state": "pending"}
 
     def _queue_remote_enroll_bio(self, connection, device, *, person_id: str, pin: str, name: str,
-                                 biometric_type: int, enrollment_mode: str = "both", actor_admin_user_id: str) -> str:
+                                 biometric_type: int, enrollment_mode: str = "both", finger_no: int = 0, actor_admin_user_id: str) -> str:
         command_id = uuid4().hex
+        selected_finger_no = int(finger_no)
+        if selected_finger_no < 0 or selected_finger_no > 9:
+            raise RuntimeError("F09 fingerprint finger is invalid")
         payload = {"pin": pin, "name": name, "enabled": False, "valid_from": None, "valid_until": None,
                    "remote_enroll_bio_type": int(biometric_type), "person_id": person_id, "enrollment_mode": enrollment_mode,
-                   "enrollment_actor_admin_user_id": actor_admin_user_id}
+                   "finger_no": selected_finger_no, "enrollment_actor_admin_user_id": actor_admin_user_id}
         connection.execute(
             "INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) "
             "VALUES (?,?,?,?,? ,?,'pending',?)",
@@ -218,10 +224,10 @@ class BiometricAccessSyncService:
             self._real_runtime_command_ids.add(command_id)
         self._audit(connection, str(device["id"]), "remote_enrollment_queued", person_id=person_id,
                     device_user_id=pin, command_id=command_id,
-                    detail={"biometricType": int(biometric_type), "templateSuppliedByGravity": False})
+                    detail={"biometricType": int(biometric_type), "fingerNo": selected_finger_no if int(biometric_type) == 1 else None, "templateSuppliedByGravity": False})
         return command_id
 
-    def retry_remote_enrollment_step(self, device_id: str, person_id: str, pin: str, name: str, *, biometric_type: int, enrollment_mode: str = "both", actor_admin_user_id: str) -> str:
+    def retry_remote_enrollment_step(self, device_id: str, person_id: str, pin: str, name: str, *, biometric_type: int, enrollment_mode: str = "both", finger_no: int = 0, actor_admin_user_id: str) -> str:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._allow_operational_pin(connection, device_id, pin)
@@ -234,10 +240,10 @@ class BiometricAccessSyncService:
                 raise RuntimeError("F09 enrollment retry no longer matches the active member")
             command_id = self._queue_remote_enroll_bio(
                 connection, device, person_id=person_id, pin=pin, name=name,
-                biometric_type=int(biometric_type), enrollment_mode=enrollment_mode, actor_admin_user_id=actor_admin_user_id,
+                biometric_type=int(biometric_type), enrollment_mode=enrollment_mode, finger_no=int(finger_no), actor_admin_user_id=actor_admin_user_id,
             )
             self._audit(connection, device_id, "remote_enrollment_retry_queued", person_id=person_id,
-                        device_user_id=pin, command_id=command_id, detail={"biometricType": int(biometric_type)})
+                        device_user_id=pin, command_id=command_id, detail={"biometricType": int(biometric_type), "fingerNo": int(finger_no) if int(biometric_type) == 1 else None})
             connection.commit(); return command_id
 
     def record_biodata_receipt(self, device_id: str, pin: str, biometric_type: int) -> None:
@@ -300,11 +306,15 @@ class BiometricAccessSyncService:
         mode = str(payload.get("enrollment_mode") or "both").strip().casefold()
         if mode not in {"fingerprint", "face", "both"}:
             raise ValueError("F09 enrollment mode is invalid")
+        try: finger_no = int(payload.get("finger_no", 0))
+        except (TypeError, ValueError): finger_no = -1
+        if finger_no < 0 or finger_no > 9:
+            raise ValueError("F09 fingerprint finger is invalid")
         if payload.get("provision_only"):
             next_type = 9 if mode == "face" else 1
             next_step = "face" if next_type == 9 else "fingerprint"
             self._queue_remote_enroll_bio(connection, device, person_id=person_id, pin=pin, name=name,
-                                          biometric_type=next_type, enrollment_mode=mode, actor_admin_user_id=actor)
+                                          biometric_type=next_type, enrollment_mode=mode, finger_no=finger_no, actor_admin_user_id=actor)
             self._audit(connection, str(device["id"]), "remote_enrollment_advanced", person_id=person_id,
                         device_user_id=pin, command_id=str(command["id"]), detail={"nextStep":next_step,"enrollmentMode":mode})
             return True
@@ -335,7 +345,7 @@ class BiometricAccessSyncService:
                     )
         if bio_type == 1 and mode == "both":
             self._queue_remote_enroll_bio(connection, device, person_id=person_id, pin=pin, name=name,
-                                          biometric_type=9, enrollment_mode=mode, actor_admin_user_id=actor)
+                                          biometric_type=9, enrollment_mode=mode, finger_no=finger_no, actor_admin_user_id=actor)
             self._audit(connection, str(device["id"]), "remote_enrollment_advanced", person_id=person_id,
                         device_user_id=pin, command_id=str(command["id"]), detail={"biometricType":1,"nextStep":"face","enrollmentMode":mode})
             return True
@@ -355,14 +365,14 @@ class BiometricAccessSyncService:
             fingerprint_done = mode in {"fingerprint", "both"}
             face_done = mode in {"face", "both"}
             self._audit(connection, str(device["id"]), "remote_enrollment_completed", person_id=person_id,
-                        device_user_id=pin, detail={"fingerprint": fingerprint_done, "face": face_done, "accessQueued": True, "enrollmentMode": mode})
+                        device_user_id=pin, detail={"fingerprint": fingerprint_done, "face": face_done, "accessQueued": True, "enrollmentMode": mode, "fingerNo": finger_no if fingerprint_done else None})
             self._audit(connection, str(device["id"]), "remote_enrollment_advanced", person_id=person_id,
                         device_user_id=pin, command_id=str(command["id"]), detail={"biometricType":bio_type,"nextStep":"access","enrollmentMode":mode})
             if actor:
                 self.admin_service._audit(connection, actor, "biometric_enrollment_completed",
                                           target_type="customer", target_id=person_id,
                                           metadata={"deviceId": str(device["id"]), "deviceUserId": pin,
-                                                    "method": f"remote_{mode}", "enrollmentMode": mode})
+                                                    "method": f"remote_{mode}", "enrollmentMode": mode, "fingerNo": finger_no if fingerprint_done else None})
             return True
         return False
 
@@ -737,8 +747,10 @@ class BiometricAccessSyncService:
         if command["action"] == "upsert_user" and payload.get("provision_only"):
             return [encode_user_update(base + 1, pin=pin, name=payload.get("name"), valid_from=None, valid_until=None)]
         if command["action"] == "upsert_user" and payload.get("remote_enroll_bio_type"):
-            return [encode_enroll_bio(base + 1, pin=pin, biometric_type=int(payload["remote_enroll_bio_type"]),
-                                      no=0, retry=3, overwrite=True, mode=1)]
+            bio_type = int(payload["remote_enroll_bio_type"])
+            finger_no = int(payload.get("finger_no", 0)) if bio_type == 1 else 0
+            return [encode_enroll_bio(base + 1, pin=pin, biometric_type=bio_type,
+                                      no=finger_no, retry=3, overwrite=True, mode=1)]
         if command["action"] == "upsert_user":
             return [
                 encode_user_update(base + 1, pin=pin, name=payload.get("name"),

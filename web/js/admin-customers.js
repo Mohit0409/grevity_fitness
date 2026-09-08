@@ -568,6 +568,21 @@
     $('newCustomerPending').textContent = plan ? moneyPaise(Math.max(0, Number(plan.pricePaise || 0) - received), plan.currency) : '--';
   }
 
+  function syncPhotoSource(file, source) {
+    const camera = $('newCustomerPhotoCamera'); const gallery = $('newCustomerPhoto');
+    if (source === 'camera') gallery.value = ''; else camera.value = '';
+    $('newCustomerPhotoStatus').textContent = file
+      ? `${source === 'camera' ? 'Camera photo' : 'Gallery photo'} selected: ${file.name || 'image'}`
+      : 'Optional. Take a new photo or choose one from the gallery. Gravity resizes and compresses it before saving.';
+  }
+
+  function syncFingerChoice() {
+    const mode = $('newCustomerBiometricMode').value;
+    const field = $('newCustomerFingerField');
+    field.hidden = mode === 'face';
+    $('newCustomerFingerNo').disabled = mode === 'face';
+  }
+
   function syncAddPersonType() {
     const staff = $('newPersonType').value === 'staff';
     document.querySelectorAll('[data-person-fields]').forEach((group) => { group.hidden = group.dataset.personFields !== (staff ? 'staff' : 'member'); });
@@ -581,6 +596,7 @@
     $('addPersonHint').textContent = staff
       ? 'This creates an operational staff record only. It does not grant portal login access.'
       : 'Final membership dates and balances are calculated by the server.';
+    syncFingerChoice();
   }
 
   async function openAddCustomer() {
@@ -590,6 +606,7 @@
     for (const plan of state.plans.filter((item) => item.status === 'active')) select.appendChild(new Option(`${plan.name} - ${moneyPaise(plan.pricePaise, plan.currency)}`, plan.id));
     const today = localDateInput();
     $('newCustomerStart').value = today; $('newStaffJoined').value = today; $('newCustomerReceived').value = '0';
+    $('newCustomerPhotoStatus').textContent = 'Optional. Take a new photo or choose one from the gallery. Gravity resizes and compresses it before saving.';
     installDateBounds($('newCustomerStart')); installDateBounds($('newStaffJoined')); syncAddPersonType(); updateAddPreview();
     const dialog = $('addCustomerDialog'); if (!dialog.open) dialog.showModal(); $('newCustomerName').focus();
   }
@@ -611,7 +628,7 @@
     }
     if ($('newCustomerNote').value.trim()) body.note = $('newCustomerNote').value.trim();
     try {
-      const photoFile = $('newCustomerPhoto').files?.[0] || null;
+      const photoFile = $('newCustomerPhotoCamera').files?.[0] || $('newCustomerPhoto').files?.[0] || null;
       const photoBlob = photoFile ? await window.GravityReceiptAdmin.preparePhoto(photoFile) : null;
       const result = await core().api('/api/admin/customers', { method: 'POST', body });
       let photoSaved = true;
@@ -622,7 +639,12 @@
       let f09Started = false; let f09Error = '';
       const f09Mode = $('newCustomerBiometricMode')?.value || 'fingerprint';
       if (personType === 'member' && result.customer?.id && hasPermission('biometric.manage')) {
-        try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(result.customer.id)}/start`, { method: 'POST', body: { mode: f09Mode } }); f09Started = true; }
+        try {
+          const enrollmentBody = { mode: f09Mode };
+          if (f09Mode !== 'face') enrollmentBody.fingerNo = Number($('newCustomerFingerNo').value);
+          await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(result.customer.id)}/start`, { method: 'POST', body: enrollmentBody });
+          f09Started = true;
+        }
         catch (error) { f09Error = errorText(error, 'edit'); }
       }
       $('addCustomerDialog').close();
@@ -763,6 +785,11 @@
   $('personTypeFilter').addEventListener('change', () => { state.joinedFrom = null; syncPersonFilters(); renderWorkspace().catch(() => core().flash('People directory is temporarily unavailable.', 'error')); });
   $('membersNav')?.addEventListener('click', () => { state.joinedFrom = null; }, { capture: true });
   $('newPersonType').addEventListener('change', syncAddPersonType);
+  $('newCustomerBiometricMode').addEventListener('change', syncFingerChoice);
+  $('takeNewCustomerPhoto').addEventListener('click', () => $('newCustomerPhotoCamera').click());
+  $('chooseNewCustomerPhoto').addEventListener('click', () => $('newCustomerPhoto').click());
+  $('newCustomerPhotoCamera').addEventListener('change', () => syncPhotoSource($('newCustomerPhotoCamera').files?.[0] || null, 'camera'));
+  $('newCustomerPhoto').addEventListener('change', () => syncPhotoSource($('newCustomerPhoto').files?.[0] || null, 'gallery'));
   ['newCustomerPlan', 'newCustomerStart', 'newCustomerReceived'].forEach((id) => $(id).addEventListener('input', updateAddPreview));
   ['renewPlan', 'renewStart', 'renewReceived'].forEach((id) => $(id).addEventListener('input', updateRenewPreview));
   $('editCustomerMobile').addEventListener('input', updateEditAccessImpact); $('editCustomerStatus').addEventListener('change', updateEditAccessImpact);

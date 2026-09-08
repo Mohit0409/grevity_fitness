@@ -78,6 +78,16 @@ class MemberAutoF09Tests(unittest.TestCase):
   _,access=self.poll(); self.assertIn('DATA UPDATE userauthorize',access); self.assertNotIn('ENROLL_BIO',access)
   self.assertEqual(self.ack(access),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'complete')
 
+ def test_selected_fingerprint_finger_is_sent_to_f09(self):
+  m=self.member('43'); started=self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',finger_no=6,actor_admin_user_id='admin-1')
+  self.assertEqual((started['phase'],started['enrollmentMode'],started['fingerNo']),('creating_pin','fingerprint',6))
+  with self.assertRaises(BiometricValidationError): self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',finger_no=7,actor_admin_user_id='admin-1')
+  _,wire=self.poll(); self.assertEqual(self.ack(wire),(200,'OK'))
+  status=self.bio.enrollment_status(m['id']); self.assertEqual((status['phase'],status['fingerNo']),('enrolling_fingerprint',6))
+  _,finger=self.poll(); self.assertIn('ENROLL_BIO TYPE=1',finger); self.assertIn('\tNO=6\t',finger)
+  with self.assertRaises(BiometricValidationError):
+   other=self.member('44'); self.bio.start_enrollment(other['id'],enrollment_mode='fingerprint',finger_no=10,actor_admin_user_id='admin-1')
+
  def test_face_only_is_pin_then_face_then_access(self):
   m=self.member('42'); started=self.bio.start_enrollment(m['id'],enrollment_mode='face',actor_admin_user_id='admin-1')
   self.assertEqual((started['phase'],started['enrollmentMode']),('creating_pin','face'))
@@ -231,7 +241,8 @@ class RealOperationalEnrollmentTests(MemberAutoF09Tests):
   m=self.member('14')
   with self.db.session() as c:
    c.execute("INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) VALUES ('block',?,?,'999','disable_user','{\"pin\":\"999\",\"enabled\":false}','pending',?)",(self.device['id'],self.device['deviceSerial'],self.clock.value)); c.commit()
-  with self.assertRaises(BiometricValidationError): self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')
+  with self.assertRaises(BiometricValidationError): self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',finger_no=6,actor_admin_user_id='admin-1')
+  status=self.bio.enrollment_status(m['id']); self.assertEqual((status['phase'],status['enrollmentMode'],status['fingerNo']),('setup_pending','fingerprint',6))
 
  def _registered_mapping(self, member, pin, enabled):
   with self.db.session() as c:

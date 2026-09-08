@@ -55,6 +55,8 @@ class ZKTecoAdmsWireTests(unittest.TestCase):
                          "C:395:ENROLL_BIO TYPE=1\tNO=0\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
         self.assertEqual(wire.encode_enroll_bio(396, pin="101", biometric_type=9),
                          "C:396:ENROLL_BIO TYPE=9\tNO=0\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
+        self.assertEqual(wire.encode_enroll_bio(398, pin="101", biometric_type=1, no=6),
+                         "C:398:ENROLL_BIO TYPE=1\tNO=6\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
         with self.assertRaises(ValueError): wire.encode_enroll_bio(397, pin="101", biometric_type=2)
 
     def test_biometric_template_upload_encoders_do_not_exist(self) -> None:
