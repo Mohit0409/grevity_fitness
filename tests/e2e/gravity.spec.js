@@ -1439,6 +1439,10 @@ test('member F09 setup shows automatic PIN, fingerprint, face and access progres
   fixture.setEnrollmentPhase('cust-asha', 'enrolling_fingerprint', '901');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
   await expect(drawer).toContainText('follow the fingerprint enrollment prompt');
+  fixture.setEnrollmentPhase('cust-asha', 'starting_face', '901');
+  await drawer.getByRole('button', { name: 'Refresh status' }).click();
+  await expect(drawer).toContainText('Preparing face enrollment');
+  await expect(drawer.getByRole('button', { name: 'Resume automatic F09 setup' })).toBeVisible();
   fixture.setEnrollmentPhase('cust-asha', 'enrolling_face', '901');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
   await expect(drawer).toContainText('follow the face enrollment prompt');

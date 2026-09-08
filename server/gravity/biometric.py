@@ -890,6 +890,14 @@ class BiometricService:
             elif int(payload.get("remote_enroll_bio_type") or 0)==1 and fingerprint is None: fingerprint=row
             elif int(payload.get("remote_enroll_bio_type") or 0)==9 and face is None: face=row
             elif not payload.get("provision_only") and not payload.get("remote_enroll_bio_type") and row["action"]=="upsert_user" and access is None: access=row
+        controlled_f09 = str(device["device_serial"] or "") == CONTROLLED_F09_SERIAL
+        def enrollment_step_complete(command) -> bool:
+            return bool(
+                command is not None
+                and command["state"] == "acked"
+                and int(command["return_code"] or 0) == 0
+                and (controlled_f09 or str(command["id"]) in biodata_receipts)
+            )
         phase="setup_pending"; failed_step=None
         if mapping["enrolled_status"]=="registered":
             if access is None or access["state"] in {"pending","delivered"}: phase="enabling_access"
@@ -900,10 +908,10 @@ class BiometricService:
         elif provision["state"] in {"pending","delivered"}: phase="creating_pin"
         elif provision["state"] in {"failed","exhausted"}: phase="failed"; failed_step="create_pin"
         elif fingerprint is None: phase="starting_fingerprint"
-        elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and str(fingerprint["id"]) not in biodata_receipts): phase="enrolling_fingerprint"
+        elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and not enrollment_step_complete(fingerprint)): phase="enrolling_fingerprint"
         elif fingerprint["state"] in {"failed","exhausted"}: phase="failed"; failed_step="fingerprint"
         elif face is None: phase="starting_face"
-        elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and str(face["id"]) not in biodata_receipts): phase="enrolling_face"
+        elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and not enrollment_step_complete(face)): phase="enrolling_face"
         elif face["state"] in {"failed","exhausted"}: phase="failed"; failed_step="face"
         else: phase="enabling_access"
         latest=commands[0] if commands else None
@@ -924,12 +932,19 @@ class BiometricService:
                 connection.commit(); mapping={"id":mapping_id,"device_id":device["id"],"device_user_id":pin,"enrolled_status":"not_registered"}
             else: connection.commit()
         status=self.enrollment_status(person_id)
-        if status["phase"] in {"complete","creating_pin","starting_fingerprint","enrolling_fingerprint","starting_face","enrolling_face","enabling_access"}: return status
+        if status["phase"] in {"complete","creating_pin","enrolling_fingerprint","enrolling_face","enabling_access"}: return status
         if status["phase"] == "failed" and status.get("failedStep") == "access":
             return status
         try:
             failed_step = status.get("failedStep") if status["phase"] == "failed" else None
-            if failed_step in {"fingerprint", "face"}:
+            if status["phase"] in {"starting_fingerprint", "starting_face"}:
+                self.access_sync.retry_remote_enrollment_step(
+                    str(mapping["device_id"]), person_id, str(mapping["device_user_id"]),
+                    str(person["display_name"] or mapping["device_user_id"]),
+                    biometric_type=1 if status["phase"] == "starting_fingerprint" else 9,
+                    actor_admin_user_id=actor_admin_user_id,
+                )
+            elif failed_step in {"fingerprint", "face"}:
                 self.access_sync.retry_remote_enrollment_step(
                     str(mapping["device_id"]), person_id, str(mapping["device_user_id"]),
                     str(person["display_name"] or mapping["device_user_id"]),

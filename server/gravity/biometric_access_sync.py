@@ -259,8 +259,25 @@ class BiometricAccessSyncService:
                 "SELECT 1 FROM biometric_access_sync_audit WHERE device_id=? AND device_user_id=? AND command_id=? AND stage='remote_biodata_received' LIMIT 1",
                 (device["id"], pin, command["id"]),
             ).fetchone()
-            if receipt is None:
+            controlled_f09_ack = (
+                device["connection_mode"] == "adms"
+                and str(device["device_serial"] or "") == "NYU7251400254"
+                and str(command["state"]) == "acked"
+                and int(command["return_code"] or 0) == 0
+            )
+            if receipt is None and not controlled_f09_ack:
                 return False
+            if receipt is None and controlled_f09_ack:
+                evidence = connection.execute(
+                    "SELECT 1 FROM biometric_access_sync_audit WHERE command_id=? AND stage='remote_enrollment_ack_completion' LIMIT 1",
+                    (command["id"],),
+                ).fetchone()
+                if evidence is None:
+                    self._audit(
+                        connection, str(device["id"]), "remote_enrollment_ack_completion",
+                        person_id=person_id, device_user_id=pin, command_id=str(command["id"]),
+                        detail={"biometricType": bio_type, "returnCode": 0, "bioDataObserved": False},
+                    )
         if bio_type == 1:
             self._queue_remote_enroll_bio(connection, device, person_id=person_id, pin=pin, name=name,
                                           biometric_type=9, actor_admin_user_id=actor)
@@ -807,6 +824,9 @@ class BiometricAccessSyncService:
             )
             keep_operational_pin = False
             if complete:
+                command = connection.execute(
+                    "SELECT * FROM biometric_access_commands WHERE id=?", (command["id"],)
+                ).fetchone()
                 self._audit(
                     connection, device_id, "acknowledged", device_user_id=command["device_user_id"],
                     command_id=command["id"], detail={"wireIds": sorted(acked_ids), "returnCode": 0},
@@ -814,14 +834,8 @@ class BiometricAccessSyncService:
                 if payload.get("provision_only"):
                     keep_operational_pin = self._advance_remote_enrollment(connection, device, command, payload)
                 elif payload.get("remote_enroll_bio_type"):
-                    receipt = connection.execute(
-                        "SELECT 1 FROM biometric_access_sync_audit WHERE command_id=? AND stage='remote_biodata_received' LIMIT 1",
-                        (command["id"],),
-                    ).fetchone()
-                    if receipt is not None:
-                        keep_operational_pin = self._advance_remote_enrollment(connection, device, command, payload)
-                    else:
-                        keep_operational_pin = True
+                    keep_operational_pin = True
+                    self._advance_remote_enrollment(connection, device, command, payload)
                 if self._simulator_device(device) and not payload.get("remote_enroll_bio_type"):
                     enabled = bool(payload.get("enabled"))
                     connection.execute(
