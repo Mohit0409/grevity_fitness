@@ -17,7 +17,7 @@ from .admin import (
 from .config import Settings
 from .database import Database
 from .delivery import NotificationDispatcher
-from .membership import MembershipService
+from .membership import MembershipError, MembershipService, MembershipValidationError
 from .notification import NotificationService
 from .operations import BackupManager, OperationsError
 from .runtime import RuntimeLease, RuntimeLeaseError
@@ -57,6 +57,12 @@ def _parser() -> argparse.ArgumentParser:
     operations.add_argument("--smoke", action="store_true", help="Run the public/private launch smoke suite")
     operations.add_argument("--cutover-check", action="store_true", help="Run launch gate, provider canaries, and public HTTPS smoke")
     operations.add_argument("--purge-expired-enquiries", action="store_true", help="Delete enquiry PII whose 180-day retention period has elapsed")
+    operations.add_argument("--repair-date-only-membership", metavar="MEMBERSHIP_NUMBER", help="Repair a scheduled date-only membership period after exact-state validation")
+    parser.add_argument("--repair-expected-start", type=int)
+    parser.add_argument("--repair-expected-end", type=int)
+    parser.add_argument("--repair-corrected-start", type=int)
+    parser.add_argument("--repair-corrected-end", type=int)
+    parser.add_argument("--confirm-membership-period-repair", action="store_true", help="Required confirmation for a live membership period repair")
     parser.add_argument("--smoke-base-url", help="Override APP_BASE_URL for smoke/cutover verification")
     parser.add_argument("--backup-label", default="manual", help="Label used when creating a backup")
     parser.add_argument("--confirm-live-restore", action="store_true", help="Required confirmation for replacing the live database")
@@ -91,6 +97,40 @@ def _bootstrap_owner(settings: Settings, username: str) -> int:
     print("Recovery codes:")
     for code in result.recovery_codes:
         print(f"  {code}")
+    return 0
+
+
+def _repair_date_only_membership(settings: Settings, args: argparse.Namespace) -> int:
+    if not args.confirm_membership_period_repair:
+        print("Membership period repair requires --confirm-membership-period-repair.")
+        return 2
+    required = (
+        args.repair_expected_start,
+        args.repair_expected_end,
+        args.repair_corrected_start,
+        args.repair_corrected_end,
+    )
+    if any(value is None for value in required):
+        print("Membership period repair requires expected and corrected start/end timestamps.")
+        return 2
+    database = Database(settings.database_path, settings.migrations_dir)
+    database.migrate()
+    service = MembershipService(database)
+    try:
+        result = service.repair_date_only_period(
+            args.repair_date_only_membership,
+            expected_start=args.repair_expected_start,
+            expected_end=args.repair_expected_end,
+            corrected_start=args.repair_corrected_start,
+            corrected_end=args.repair_corrected_end,
+        )
+    except MembershipValidationError as error:
+        print(json.dumps({"ok": False, "fields": error.fields}, sort_keys=True))
+        return 2
+    except MembershipError as error:
+        print(json.dumps({"ok": False, "error": str(error)}, sort_keys=True))
+        return 2
+    print(json.dumps({"ok": True, "membership": result}, sort_keys=True))
     return 0
 
 
@@ -132,6 +172,9 @@ def main() -> int:
         result = database.health()
         print(result)
         return 0 if result["database"] == "ok" else 1
+
+    if args.repair_date_only_membership:
+        return _repair_date_only_membership(settings, args)
 
     if args.create_backup or args.verify_backup or args.recovery_drill or args.restore_backup:
         manager = BackupManager(settings, Database(settings.database_path, settings.migrations_dir))

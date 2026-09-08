@@ -165,6 +165,46 @@ class MembershipServiceTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual([row["event_type"] for row in events], ["updated"])
 
+    def test_date_only_period_repair_activates_exact_scheduled_membership(self) -> None:
+        self.clock.value = int(datetime(2026, 9, 8, 4, 0, tzinfo=timezone.utc).timestamp())
+        old_start = int(datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc).timestamp())
+        old_end = int(datetime(2026, 10, 8, 12, 0, tzinfo=timezone.utc).timestamp())
+        new_start = int(datetime(2026, 9, 8, 0, 0, tzinfo=timezone.utc).timestamp())
+        new_end = int(datetime(2026, 10, 8, 0, 0, tzinfo=timezone.utc).timestamp())
+        membership = self.service.create_membership(
+            "customer-1", "plan-basic-monthly", actor_admin_user_id="admin-1", starts_at=old_start
+        )
+        self.assertEqual(membership["status"], "scheduled")
+        repaired = self.service.repair_date_only_period(
+            membership["membershipNumber"], expected_start=old_start, expected_end=old_end,
+            corrected_start=new_start, corrected_end=new_end,
+        )
+        self.assertEqual(repaired["status"], "active")
+        self.assertEqual(repaired["startsAt"], new_start)
+        self.assertEqual(repaired["endsAt"], new_end)
+        with self.database.session() as connection:
+            events = connection.execute(
+                "SELECT event_type FROM membership_events WHERE membership_id=? ORDER BY id",
+                (membership["id"],),
+            ).fetchall()
+        self.assertEqual([row["event_type"] for row in events], ["created", "activated"])
+
+    def test_date_only_period_repair_fails_closed_on_changed_state(self) -> None:
+        self.clock.value = int(datetime(2026, 9, 8, 4, 0, tzinfo=timezone.utc).timestamp())
+        old_start = int(datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc).timestamp())
+        membership = self.service.create_membership(
+            "customer-1", "plan-basic-monthly", actor_admin_user_id="admin-1", starts_at=old_start
+        )
+        with self.assertRaises(MembershipConflict):
+            self.service.repair_date_only_period(
+                membership["membershipNumber"], expected_start=old_start + 1,
+                expected_end=int(membership["endsAt"]) + 1, corrected_start=old_start - 43200 + 1,
+                corrected_end=int(membership["endsAt"]) - 43200 + 1,
+            )
+        rows = {row["id"]: row for row in self.service.list_customer_memberships("customer-1")}
+        self.assertEqual(rows[membership["id"]]["status"], "scheduled")
+        self.assertEqual(rows[membership["id"]]["startsAt"], old_start)
+
     def test_inactive_customer_and_invalid_payment_source_are_rejected(self) -> None:
         with self.database.session() as connection:
             connection.execute("UPDATE customers SET status='disabled' WHERE id='customer-2'")

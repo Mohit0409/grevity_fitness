@@ -173,6 +173,56 @@ class MembershipService:
             self._reconcile_connection(connection, customer_id=customer_id)
             connection.commit()
 
+    def repair_date_only_period(
+        self,
+        membership_number: str,
+        *,
+        expected_start: int,
+        expected_end: int,
+        corrected_start: int,
+        corrected_end: int,
+    ) -> dict[str, object]:
+        if corrected_start <= 0 or corrected_end <= corrected_start:
+            raise MembershipValidationError({"period": "Corrected membership period is invalid"})
+        start_shift = expected_start - corrected_start
+        end_shift = expected_end - corrected_end
+        if start_shift != end_shift or not 0 < start_shift < 86400:
+            raise MembershipValidationError({"period": "Repair must preserve duration and move the period earlier within one day"})
+        now = self._now()
+        if not corrected_start <= now < corrected_end:
+            raise MembershipConflict("Corrected membership period is not active now")
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM memberships WHERE membership_number=?",
+                (membership_number,),
+            ).fetchone()
+            if row is None:
+                connection.rollback()
+                raise MembershipNotFound("Membership not found")
+            if row["status"] != "scheduled" or int(row["starts_at"]) != expected_start or int(row["ends_at"]) != expected_end:
+                connection.rollback()
+                raise MembershipConflict("Membership no longer matches the expected repair state")
+            overlap = connection.execute(
+                "SELECT 1 FROM memberships WHERE customer_id=? AND id!=? AND status IN ('scheduled','active') "
+                "AND starts_at<? AND ends_at>? LIMIT 1",
+                (row["customer_id"], row["id"], corrected_end, corrected_start),
+            ).fetchone()
+            if overlap is not None:
+                connection.rollback()
+                raise MembershipConflict("Corrected membership period would overlap another live membership")
+            connection.execute(
+                "UPDATE memberships SET starts_at=?,ends_at=?,updated_at=? WHERE id=?",
+                (corrected_start, corrected_end, now, row["id"]),
+            )
+            self._reconcile_connection(connection, customer_id=str(row["customer_id"]))
+            repaired = connection.execute("SELECT * FROM memberships WHERE id=?", (row["id"],)).fetchone()
+            if repaired is None or repaired["status"] != "active":
+                connection.rollback()
+                raise MembershipConflict("Membership did not activate after period repair")
+            connection.commit()
+        return self._safe_membership(repaired, now=now)
+
     def list_plans(self, *, active_only: bool = True) -> list[dict[str, object]]:
         with self.database.session() as connection:
             rows = connection.execute(
