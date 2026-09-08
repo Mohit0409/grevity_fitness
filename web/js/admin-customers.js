@@ -451,7 +451,7 @@
     const photo = document.createElement('button'); photo.type = 'button'; photo.className = 'ghost'; photo.textContent = 'Change photo'; photo.disabled = !hasPermission('members.manage'); photo.addEventListener('click', () => changeProfilePhoto(member, photo));
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'customerAccessToggle'; toggle.className = 'ghost'; toggle.textContent = member.status === 'active' ? 'Disable account' : 'Enable account'; toggle.disabled = !hasPermission('members.manage'); toggle.addEventListener('click', () => toggleStatus(toggle));
     const receipt = document.createElement('button'); receipt.type = 'button'; receipt.className = 'whatsapp-action'; receipt.textContent = 'WhatsApp Receipt';
-    receipt.title = 'Uses this member’s saved mobile number and opens their WhatsApp chat directly.';
+    receipt.title = 'On supported phones, shares the receipt image as an attachment. Older browsers fall back to the saved WhatsApp number.';
     receipt.disabled = !hasPermission('payments.read') || !(current || upcoming || latestExpired);
     receipt.addEventListener('click', async () => {
       try { setBusy(receipt, true, 'Preparing...'); await window.GravityReceiptAdmin.shareReceipt(window.GravityReceiptAdmin.fromDetail(detail)); }

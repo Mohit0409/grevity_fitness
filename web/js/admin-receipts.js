@@ -129,12 +129,27 @@
     const blob = await receiptBlob(data, photoBlob);
     const safe = String(membership.membershipNumber || customer.displayName || 'member').replace(/[^a-z0-9_-]+/gi, '-');
     const file = new File([blob], `gravity-receipt-${safe}.jpg`, { type: 'image/jpeg' });
-    const text = `Gravity Fitness receipt for ${customer.displayName || 'member'} - ${membership.planName || 'membership'}. Receipt image has been downloaded; attach it in this chat.`;
+    const text = `Gravity Fitness receipt for ${customer.displayName || 'member'} - ${membership.planName || 'membership'}.`;
+    const sharePayload = { title: 'Gravity Fitness receipt', text, files: [file] };
+    let canShareFile = false;
+    if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+      try { canShareFile = navigator.canShare({ files: [file] }); } catch (_) { canShareFile = false; }
+    }
+    if (canShareFile) {
+      try {
+        await navigator.share(sharePayload);
+        core()?.flash(`Receipt image shared for ${customer.displayName || 'this member'}.`, 'ok');
+        return;
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
+      }
+    }
     const url = URL.createObjectURL(blob); const link = document.createElement('a');
     link.href = url; link.download = file.name; document.body.appendChild(link); link.click(); link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
-    core()?.flash(`WhatsApp opened for ${customer.displayName || 'this member'} using the saved mobile number. Attach the downloaded receipt image.`, 'ok');
+    const fallbackText = `${text} Receipt image has been downloaded; attach it in this chat.`;
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(fallbackText)}`, '_blank', 'noopener');
+    core()?.flash(`This browser cannot attach the receipt automatically. WhatsApp opened for ${customer.displayName || 'this member'}; attach the downloaded receipt image.`, 'ok');
   }
 
   function fromDetail(detail) {

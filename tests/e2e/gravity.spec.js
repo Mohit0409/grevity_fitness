@@ -1464,8 +1464,16 @@ test('add member supports compressed photo receipt sharing and rejects duplicate
   await context.route('https://wa.me/**', (route) => route.fulfill({ status: 200, contentType: 'text/plain', body: 'ok' }));
   await page.addInitScript(() => {
     window.__receiptNativeShareCalls = 0;
-    Object.defineProperty(navigator, 'share', { value: async () => { window.__receiptNativeShareCalls += 1; }, configurable: true });
-    Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
+    window.__receiptNativeSharePayload = null;
+    Object.defineProperty(navigator, 'share', { value: async (payload) => {
+      window.__receiptNativeShareCalls += 1;
+      window.__receiptNativeSharePayload = {
+        title: payload.title,
+        text: payload.text,
+        files: (payload.files || []).map((file) => ({ name: file.name, type: file.type, size: file.size })),
+      };
+    }, configurable: true });
+    Object.defineProperty(navigator, 'canShare', { value: (payload) => Array.isArray(payload?.files) && payload.files.length === 1, configurable: true });
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/admin');
@@ -1508,15 +1516,28 @@ test('add member supports compressed photo receipt sharing and rejects duplicate
   await expect(page.locator('#customerDrawer .customer-profile-photo')).toBeVisible();
   const receiptButton = page.locator('#customerDrawer').getByRole('button', { name: 'WhatsApp Receipt' });
   await expect(receiptButton).toBeVisible();
-  await expect(receiptButton).toHaveAttribute('title', /saved mobile number/);
+  await expect(receiptButton).toHaveAttribute('title', /receipt image as an attachment/);
+  await receiptButton.click();
+  await expect.poll(() => page.evaluate(() => window.__receiptNativeShareCalls)).toBe(1);
+  const sharedReceipt = await page.evaluate(() => window.__receiptNativeSharePayload);
+  expect(sharedReceipt.title).toBe('Gravity Fitness receipt');
+  expect(sharedReceipt.text).toContain('Gravity Fitness receipt for New Member');
+  expect(sharedReceipt.text).not.toContain('downloaded');
+  expect(sharedReceipt.files).toHaveLength(1);
+  expect(sharedReceipt.files[0].name).toBe('gravity-receipt-GF-NEW-1.jpg');
+  expect(sharedReceipt.files[0].type).toBe('image/jpeg');
+  expect(sharedReceipt.files[0].size).toBeGreaterThan(100);
+  await expect(page.locator('#flash')).toContainText('Receipt image shared for New Member');
+
+  await page.evaluate(() => Object.defineProperty(navigator, 'canShare', { value: () => false, configurable: true }));
   const downloadPromise = page.waitForEvent('download');
   const popupPromise = page.waitForEvent('popup');
   await receiptButton.click();
   const [download, popup] = await Promise.all([downloadPromise, popupPromise]);
   expect(download.suggestedFilename()).toMatch(/^gravity-receipt-GF-NEW-1\.jpg$/);
   await expect.poll(() => popup.url()).toContain('https://wa.me/919876500000?text=');
-  expect(await page.evaluate(() => window.__receiptNativeShareCalls)).toBe(0);
-  await expect(page.locator('#flash')).toContainText('using the saved mobile number');
+  expect(await page.evaluate(() => window.__receiptNativeShareCalls)).toBe(1);
+  await expect(page.locator('#flash')).toContainText('cannot attach the receipt automatically');
   await popup.close();
   expect(fixture.createBodies[0].phone).toBe('+919876500000');
   expect(fixture.createBodies[0].amountPaidPaise).toBe(30000);
