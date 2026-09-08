@@ -46,6 +46,11 @@
 
   function isStaff(person = state.selected) { return person?.personType === 'staff'; }
 
+  function biometricModeLabel(value) {
+    const key = String(value || '').toLowerCase();
+    return ({ fingerprint: 'Fingerprint only', face: 'Face only', both: 'Fingerprint + face' })[key] || 'Fingerprint + face';
+  }
+
   function normalizePhoneInput(value) {
     const raw = String(value || '').trim();
     const digits = raw.replace(/\D/g, '');
@@ -322,32 +327,60 @@
       const payload = await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(member.id)}`);
       const item = payload.enrollment || {}; holder.replaceChildren();
       const pin = item.deviceUserId;
+      const mode = ['fingerprint', 'face', 'both'].includes(item.enrollmentMode) ? item.enrollmentMode : 'both';
+      const modeLabel = biometricModeLabel(mode);
+      const completedBiometric = mode === 'fingerprint' ? 'Fingerprint is saved' : (mode === 'face' ? 'Face is saved' : 'Fingerprint and face are saved');
       const status = document.createElement('p'); status.className = 'field-hint';
-      const failedLabel = item.failedStep === 'access' ? `Fingerprint and face are saved for PIN ${pin}. Door authorization failed and Gravity will retry access automatically.` : `F09 PIN ${pin || ''} setup failed${item.failedStep ? ` during ${item.failedStep.replaceAll('_',' ')}` : ''}. Retry when the member is at the machine.`;
-      const labels = { not_started: 'F09 setup has not started.', setup_pending: 'F09 PIN is reserved and ready to start.', creating_pin: `Creating F09 PIN ${pin || ''}...`, starting_fingerprint: `PIN ${pin} created. Preparing fingerprint enrollment on the F09...`, enrolling_fingerprint: `F09 PIN ${pin}: follow the fingerprint enrollment prompt on the machine.`, starting_face: `Fingerprint enrollment complete for PIN ${pin}. Preparing face enrollment...`, enrolling_face: `F09 PIN ${pin}: follow the face enrollment prompt on the machine.`, enabling_access: `Fingerprint and face complete. Enabling entrance access for PIN ${pin}...`, complete: `F09 setup complete — PIN ${pin}. Fingerprint, face and door access are ready.`, failed: failedLabel };
+      const failedLabel = item.failedStep === 'access'
+        ? `${completedBiometric} for PIN ${pin}. Door authorization failed and Gravity will retry access automatically.`
+        : `F09 PIN ${pin || ''} setup failed${item.failedStep ? ` during ${item.failedStep.replaceAll('_', ' ')}` : ''}. Retry when the member is at the machine.`;
+      const labels = {
+        not_started: 'F09 setup has not started. Fingerprint-only is recommended unless face access is also needed.',
+        setup_pending: `F09 PIN is reserved and ready to start (${modeLabel}).`,
+        creating_pin: `Creating F09 PIN ${pin || ''} for ${modeLabel.toLowerCase()} setup...`,
+        starting_fingerprint: `PIN ${pin} created. Preparing fingerprint enrollment on the F09...`,
+        enrolling_fingerprint: `F09 PIN ${pin}: follow the fingerprint enrollment prompt on the machine.`,
+        starting_face: mode === 'face' ? `PIN ${pin} created. Preparing face enrollment on the F09...` : `Fingerprint enrollment complete for PIN ${pin}. Preparing face enrollment...`,
+        enrolling_face: `F09 PIN ${pin}: follow the face enrollment prompt on the machine.`,
+        enabling_access: `${completedBiometric}. Enabling entrance access for PIN ${pin}...`,
+        complete: `F09 setup complete - PIN ${pin}. ${modeLabel} and door access are ready.`,
+        failed: failedLabel,
+      };
       status.textContent = labels[item.phase] || 'F09 setup status unavailable.'; holder.appendChild(status);
       const actions = document.createElement('div'); actions.className = 'row-actions';
       const action = document.createElement('button'); action.type = 'button'; action.className = 'ghost';
-      if (['not_started','setup_pending','starting_fingerprint','starting_face'].includes(item.phase) || (item.phase === 'failed' && item.failedStep !== 'access')) { action.textContent = ['starting_fingerprint','starting_face'].includes(item.phase) ? 'Resume automatic F09 setup' : (item.phase === 'failed' ? 'Retry automatic F09 setup' : 'Start automatic F09 setup'); action.addEventListener('click', () => runEnrollmentAction(member, 'start', action, holder)); actions.appendChild(action); }
-      if (!['complete'].includes(item.phase)) { const refresh = document.createElement('button'); refresh.type='button'; refresh.className='ghost'; refresh.textContent='Refresh status'; refresh.addEventListener('click',()=>refreshF09Enrollment(holder,member)); actions.appendChild(refresh); }
+      if (['not_started', 'setup_pending', 'starting_fingerprint', 'starting_face'].includes(item.phase) || (item.phase === 'failed' && item.failedStep !== 'access')) {
+        const initialMode = ['not_started', 'setup_pending'].includes(item.phase) ? 'fingerprint' : null;
+        action.textContent = ['starting_fingerprint', 'starting_face'].includes(item.phase) ? 'Resume automatic F09 setup' : (item.phase === 'failed' ? 'Retry automatic F09 setup' : 'Start fingerprint F09 setup');
+        action.addEventListener('click', () => runEnrollmentAction(member, 'start', action, holder, initialMode)); actions.appendChild(action);
+      }
+      if (item.phase === 'starting_face' && mode === 'both') {
+        const fingerprintOnly = document.createElement('button'); fingerprintOnly.type = 'button'; fingerprintOnly.className = 'ghost'; fingerprintOnly.textContent = 'Finish with fingerprint only';
+        fingerprintOnly.addEventListener('click', () => runEnrollmentAction(member, 'start', fingerprintOnly, holder, 'fingerprint')); actions.appendChild(fingerprintOnly);
+      }
+      if (item.phase !== 'complete') {
+        const refresh = document.createElement('button'); refresh.type = 'button'; refresh.className = 'ghost'; refresh.textContent = 'Refresh status'; refresh.addEventListener('click', () => refreshF09Enrollment(holder, member)); actions.appendChild(refresh);
+      }
       if (actions.children.length) holder.appendChild(actions);
-      if ((['creating_pin','starting_fingerprint','enrolling_fingerprint','starting_face','enrolling_face','enabling_access'].includes(item.phase) || (item.phase === 'failed' && item.failedStep === 'access')) && state.selected?.id === member.id && $('customerDrawer')?.open) state.f09Timer = window.setTimeout(() => refreshF09Enrollment(holder, member), 3000);
-    } catch (error) { holder.replaceChildren(); const text=document.createElement('p'); text.className='field-hint'; text.textContent=errorText(error,'edit'); holder.appendChild(text); }
+      if ((['creating_pin', 'starting_fingerprint', 'enrolling_fingerprint', 'starting_face', 'enrolling_face', 'enabling_access'].includes(item.phase) || (item.phase === 'failed' && item.failedStep === 'access')) && state.selected?.id === member.id && $('customerDrawer')?.open) state.f09Timer = window.setTimeout(() => refreshF09Enrollment(holder, member), 3000);
+    } catch (error) { holder.replaceChildren(); const text = document.createElement('p'); text.className = 'field-hint'; text.textContent = errorText(error, 'edit'); holder.appendChild(text); }
   }
 
-  async function runEnrollmentAction(member, action, button, holder) {
-    setBusy(button,true,action === 'complete' ? 'Completing...' : 'Creating PIN...');
-    try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(member.id)}/${action}`, { method:'POST' }); await refreshF09Enrollment(holder,member); }
-    catch(error) { core().flash(errorText(error,'edit'),'error'); await refreshF09Enrollment(holder,member); }
-    finally { setBusy(button,false); }
+  async function runEnrollmentAction(member, action, button, holder, mode = null) {
+    setBusy(button, true, action === 'complete' ? 'Completing...' : 'Starting...');
+    const options = { method: 'POST' };
+    if (action === 'start' && mode) options.body = { mode };
+    try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(member.id)}/${action}`, options); await refreshF09Enrollment(holder, member); }
+    catch (error) { core().flash(errorText(error, 'edit'), 'error'); await refreshF09Enrollment(holder, member); }
+    finally { setBusy(button, false); }
   }
 
   function renderF09Setup(root, member) {
     const section = document.createElement('section'); section.className = 'profile-section';
-    const head = document.createElement('div'); head.className = 'profile-section-head'; const title=document.createElement('h4'); title.textContent='F09 setup'; head.appendChild(title);
-    const note=document.createElement('p'); note.className='field-hint'; note.textContent='Save & Set Up F09 creates the PIN, then the F09 automatically prompts for fingerprint and face enrollment. Gravity never stores or copies the biometric template or enrollment photo.';
-    const holder=document.createElement('div'); holder.className='mini-history'; section.append(head,note,holder); root.appendChild(section);
-    if (hasPermission('biometric.manage')) refreshF09Enrollment(holder,member); else holder.appendChild(document.createTextNode('Biometric setup requires biometric management permission.'));
+    const head = document.createElement('div'); head.className = 'profile-section-head'; const title = document.createElement('h4'); title.textContent = 'F09 setup'; head.appendChild(title);
+    const note = document.createElement('p'); note.className = 'field-hint'; note.textContent = 'New members can use fingerprint only, face only, or both. Gravity never stores or copies biometric templates or enrollment photos. Existing F09 biometrics are not changed unless you explicitly start an enrollment action.';
+    const holder = document.createElement('div'); holder.className = 'mini-history'; section.append(head, note, holder); root.appendChild(section);
+    if (hasPermission('biometric.manage')) refreshF09Enrollment(holder, member); else holder.appendChild(document.createTextNode('Biometric setup requires biometric management permission.'));
   }
 
   function renderCustomerProfile() {
@@ -587,13 +620,14 @@
         catch (_) { photoSaved = false; }
       }
       let f09Started = false; let f09Error = '';
+      const f09Mode = $('newCustomerBiometricMode')?.value || 'fingerprint';
       if (personType === 'member' && result.customer?.id && hasPermission('biometric.manage')) {
-        try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(result.customer.id)}/start`, { method: 'POST' }); f09Started = true; }
+        try { await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(result.customer.id)}/start`, { method: 'POST', body: { mode: f09Mode } }); f09Started = true; }
         catch (error) { f09Error = errorText(error, 'edit'); }
       }
       $('addCustomerDialog').close();
       if (personType === 'staff') core().flash('Staff record added without membership or portal access.');
-      else if (f09Started) core().flash(photoSaved ? 'Member saved. Automatic F09 setup started — follow the fingerprint prompt, then the face prompt on the F09.' : 'Member saved and F09 setup started, but the profile photo could not be saved.', photoSaved ? 'ok' : 'error');
+      else if (f09Started) core().flash(photoSaved ? `Member saved. ${biometricModeLabel(f09Mode)} F09 setup started - follow the prompt on the F09.` : 'Member saved and F09 setup started, but the profile photo could not be saved.', photoSaved ? 'ok' : 'error');
       else core().flash(`Member saved. ${f09Error || 'Open the member profile to continue F09 setup.'}`, 'error');
       await refreshRelated();
       if (result.customer?.id) await openCustomerById(result.customer.id, state.opener);

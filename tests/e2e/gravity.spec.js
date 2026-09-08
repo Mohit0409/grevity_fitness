@@ -927,6 +927,7 @@ async function mockAdminSoftware(page, options = {}) {
   const feeDelays = options.feeDelays || {};
   const feeQueries = [];
   const enrollmentStates = new Map();
+  const enrollmentStartBodies = [];
 
   const findCustomer = (id) => customers.find((item) => item.id === id);
   const allMemberships = () => Object.values(memberships).flat();
@@ -1151,9 +1152,13 @@ async function mockAdminSoftware(page, options = {}) {
     const parts = new URL(route.request().url()).pathname.split('/').filter(Boolean);
     const customerId = decodeURIComponent(parts[4]);
     const action = parts[5] || '';
-    let item = enrollmentStates.get(customerId) || { phase: 'not_started', deviceId: 'device-f09', deviceStatus: 'online', deviceUserId: null, enrolledStatus: null, lastVerifiedAt: null, commandState: null, returnCode: null };
+    let item = enrollmentStates.get(customerId) || { phase: 'not_started', deviceId: 'device-f09', deviceStatus: 'online', deviceUserId: null, enrolledStatus: null, lastVerifiedAt: null, commandState: null, returnCode: null, enrollmentMode: null };
     if (route.request().method() === 'POST' && action === 'start') {
-      item = { ...item, phase: 'waiting_biometric', deviceUserId: item.deviceUserId || String(900 + enrollmentStates.size + 1), enrolledStatus: 'not_registered', commandState: 'acked', returnCode: 0 };
+      const raw = route.request().postData();
+      const body = raw ? route.request().postDataJSON() : {};
+      const mode = body.mode || item.enrollmentMode || 'both';
+      enrollmentStartBodies.push({ customerId, ...body });
+      item = { ...item, phase: mode === 'face' ? 'enrolling_face' : 'enrolling_fingerprint', enrollmentMode: mode, deviceUserId: item.deviceUserId || String(900 + enrollmentStates.size + 1), enrolledStatus: 'not_registered', commandState: 'acked', returnCode: 0 };
       enrollmentStates.set(customerId, item);
     } else if (route.request().method() === 'POST' && action === 'complete') {
       item = { ...item, phase: 'complete', enrolledStatus: 'registered', commandState: 'acked', returnCode: 0 };
@@ -1172,7 +1177,7 @@ async function mockAdminSoftware(page, options = {}) {
   });
   await page.route(/\/api\/admin\/audit(?:\?.*)?$/, (route) => auditMode === 'error' ? json(route, 503, { error: 'temporary_failure' }) : json(route, 200, { audit: auditEvents }));
 
-  return { admin, customers, memberships, plans, payments, createBodies, editBodies, renewBodies, paymentBodies, paymentAttempts, adminCreateBodies, photoUploads, customerQueries, feeQueries, auditEvents, setCustomerMode(value) { customerMode = value; }, setPaymentMode(value) { paymentMode = value; }, setDashboardMode(value) { dashboardMode = value; }, setAuditMode(value) { auditMode = value; }, setEnrollmentPhase(customerId, phase, deviceUserId = '901', failedStep = null) { enrollmentStates.set(customerId, { phase, failedStep, deviceId: 'device-f09', deviceStatus: 'online', deviceUserId, enrolledStatus: ['complete','failed'].includes(phase) && failedStep === 'access' ? 'registered' : (phase === 'complete' ? 'registered' : 'not_registered'), lastVerifiedAt: ['biometric_verified','complete'].includes(phase) || failedStep === 'access' ? now : null, commandState: phase === 'failed' ? 'failed' : 'acked', returnCode: phase === 'failed' ? 1 : 0 }); }, expireSession() { authState.authenticated = false; dashboardMode = 'unauthorized'; } };
+  return { admin, customers, memberships, plans, payments, createBodies, editBodies, renewBodies, paymentBodies, paymentAttempts, adminCreateBodies, photoUploads, customerQueries, feeQueries, auditEvents, enrollmentStartBodies, setCustomerMode(value) { customerMode = value; }, setPaymentMode(value) { paymentMode = value; }, setDashboardMode(value) { dashboardMode = value; }, setAuditMode(value) { auditMode = value; }, setEnrollmentPhase(customerId, phase, deviceUserId = '901', failedStep = null, enrollmentMode = 'both') { enrollmentStates.set(customerId, { phase, failedStep, enrollmentMode, deviceId: 'device-f09', deviceStatus: 'online', deviceUserId, enrolledStatus: ['complete','failed'].includes(phase) && failedStep === 'access' ? 'registered' : (phase === 'complete' ? 'registered' : 'not_registered'), lastVerifiedAt: ['biometric_verified','complete'].includes(phase) || failedStep === 'access' ? now : null, commandState: phase === 'failed' ? 'failed' : 'acked', returnCode: phase === 'failed' ? 1 : 0 }); }, expireSession() { authState.authenticated = false; dashboardMode = 'unauthorized'; } };
 }
 
 
@@ -1430,12 +1435,15 @@ test('same-day add member starts membership at local midnight', async ({ page })
     const now = new Date();
     return Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime() / 1000);
   });
+  await expect(page.locator('#newCustomerBiometricMode')).toHaveValue('fingerprint');
   await page.locator('#submitNewCustomer').click();
   await expect.poll(() => fixture.createBodies.length).toBe(1);
   expect(fixture.createBodies[0].startsAt).toBe(expectedMidnight);
+  await expect.poll(() => fixture.enrollmentStartBodies.length).toBe(1);
+  expect(fixture.enrollmentStartBodies[0].mode).toBe('fingerprint');
 });
 
-test('member F09 setup shows automatic PIN, fingerprint, face and access progression', async ({ page }) => {
+test('member F09 setup supports fingerprint-only and safe finish-with-fingerprint recovery', async ({ page }) => {
   const runtimeProblems = watchRuntime(page);
   const fixture = await mockAdminSoftware(page);
   await page.goto('/admin');
@@ -1443,30 +1451,41 @@ test('member F09 setup shows automatic PIN, fingerprint, face and access progres
   const row = page.locator('#membersBody tr').filter({ hasText: 'Asha Sharma' });
   await row.getByRole('button', { name: 'Open' }).click();
   const drawer = page.locator('#customerDrawer');
-  await expect(drawer).toContainText('F09 setup has not started.');
-  await drawer.getByRole('button', { name: 'Start automatic F09 setup' }).click();
-  fixture.setEnrollmentPhase('cust-asha', 'enrolling_fingerprint', '901');
+  await expect(drawer).toContainText('Fingerprint-only is recommended');
+  await drawer.getByRole('button', { name: 'Start fingerprint F09 setup' }).click();
+  await expect.poll(() => fixture.enrollmentStartBodies.length).toBe(1);
+  expect(fixture.enrollmentStartBodies[0]).toMatchObject({ customerId: 'cust-asha', mode: 'fingerprint' });
+  fixture.setEnrollmentPhase('cust-asha', 'enrolling_fingerprint', '901', null, 'fingerprint');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
   await expect(drawer).toContainText('follow the fingerprint enrollment prompt');
-  fixture.setEnrollmentPhase('cust-asha', 'starting_face', '901');
+  fixture.setEnrollmentPhase('cust-asha', 'enabling_access', '901', null, 'fingerprint');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
-  await expect(drawer).toContainText('Preparing face enrollment');
-  await expect(drawer.getByRole('button', { name: 'Resume automatic F09 setup' })).toBeVisible();
-  fixture.setEnrollmentPhase('cust-asha', 'enrolling_face', '901');
+  await expect(drawer).toContainText('Fingerprint is saved. Enabling entrance access');
+  fixture.setEnrollmentPhase('cust-asha', 'complete', '901', null, 'fingerprint');
   await drawer.getByRole('button', { name: 'Refresh status' }).click();
-  await expect(drawer).toContainText('follow the face enrollment prompt');
-  fixture.setEnrollmentPhase('cust-asha', 'enabling_access', '901');
-  await drawer.getByRole('button', { name: 'Refresh status' }).click();
-  await expect(drawer).toContainText('Fingerprint and face complete. Enabling entrance access');
-  fixture.setEnrollmentPhase('cust-asha', 'failed', '901', 'access');
-  await drawer.getByRole('button', { name: 'Refresh status' }).click();
-  await expect(drawer).toContainText('Fingerprint and face are saved for PIN 901. Door authorization failed');
-  await expect(drawer.getByRole('button', { name: 'Retry automatic F09 setup' })).toHaveCount(0);
-  fixture.setEnrollmentPhase('cust-asha', 'complete', '901');
-  await drawer.getByRole('button', { name: 'Refresh status' }).click();
-  await expect(drawer).toContainText(/F09 setup complete.*PIN 901/);
-  await expect(drawer.getByRole('button', { name: 'Complete Membership & Enable Access' })).toHaveCount(0);
+  await expect(drawer).toContainText('Fingerprint only and door access are ready');
+
+  fixture.setEnrollmentPhase('cust-asha', 'starting_face', '901', null, 'both');
+  await page.evaluate(() => window.GravityCustomerAdmin.refreshSelected());
+  await expect(drawer).toContainText('Fingerprint enrollment complete for PIN 901. Preparing face enrollment');
+  const finishFingerprint = drawer.getByRole('button', { name: 'Finish with fingerprint only' });
+  await expect(finishFingerprint).toBeVisible();
+  await finishFingerprint.click();
+  await expect.poll(() => fixture.enrollmentStartBodies.length).toBe(2);
+  expect(fixture.enrollmentStartBodies[1]).toMatchObject({ customerId: 'cust-asha', mode: 'fingerprint' });
   expect(runtimeProblems).toEqual([]);
+});
+
+test('add member exposes fingerprint, face and both F09 choices', async ({ page }) => {
+  await mockAdminSoftware(page);
+  await page.goto('/admin');
+  await page.locator('#headerAddCustomer').click();
+  const select = page.locator('#newCustomerBiometricMode');
+  await expect(select).toHaveValue('fingerprint');
+  await expect(select.locator('option')).toHaveCount(3);
+  await expect(select.locator('option').nth(0)).toHaveText('Fingerprint only (recommended)');
+  await expect(select.locator('option').nth(1)).toHaveText('Face only');
+  await expect(select.locator('option').nth(2)).toHaveText('Fingerprint + face');
 });
 
 test('staff records stay separate from memberships, fees, follow-ups and portal access', async ({ page }) => {

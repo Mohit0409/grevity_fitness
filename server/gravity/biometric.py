@@ -27,6 +27,7 @@ DEVICE_STATUSES = {"not_configured", "online", "offline", "authentication_failed
 CONNECTION_MODES = {"tcp", "adms", "mock"}
 VERIFICATION_TYPES = {"fingerprint", "face", "card", "password", "unknown"}
 ENROLLED_STATUSES = {"unknown", "registered", "not_registered"}
+ENROLLMENT_MODES = {"fingerprint", "face", "both"}
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 DEVICE_USER_PATTERN = re.compile(r"^[A-Za-z0-9_.@+-]{1,64}$")
 
@@ -876,20 +877,40 @@ class BiometricService:
         with self.database.session() as connection:
             device=self._enrollment_device(connection)
             mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(device["id"],person_id)).fetchone()
-            if mapping is None: return {"phase":"not_started","deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":None}
+            if mapping is None:
+                return {"phase":"not_started","deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":None,"enrollmentMode":None}
             commands=connection.execute("SELECT * FROM biometric_access_commands WHERE device_id=? AND device_user_id=? ORDER BY rowid DESC LIMIT 30",(device["id"],mapping["device_user_id"])).fetchall()
             biodata_receipts={str(row["command_id"]) for row in connection.execute(
                 "SELECT command_id FROM biometric_access_sync_audit WHERE device_id=? AND device_user_id=? AND stage='remote_biodata_received'",
                 (device["id"],mapping["device_user_id"]),
             ).fetchall() if row["command_id"]}
+            completed_audit=connection.execute(
+                "SELECT detail_json FROM biometric_access_sync_audit WHERE device_id=? AND device_user_id=? AND stage='remote_enrollment_completed' ORDER BY id DESC LIMIT 1",
+                (device["id"],mapping["device_user_id"]),
+            ).fetchone()
         provision=fingerprint=face=access=None
+        provision_payload=fingerprint_payload=face_payload={}
         for row in commands:
             try: payload=loads(row["payload_json"] or "{}")
             except ValueError: payload={}
-            if payload.get("provision_only") and provision is None: provision=row
-            elif int(payload.get("remote_enroll_bio_type") or 0)==1 and fingerprint is None: fingerprint=row
-            elif int(payload.get("remote_enroll_bio_type") or 0)==9 and face is None: face=row
-            elif not payload.get("provision_only") and not payload.get("remote_enroll_bio_type") and row["action"]=="upsert_user" and access is None: access=row
+            if payload.get("provision_only") and provision is None:
+                provision=row; provision_payload=payload
+            elif int(payload.get("remote_enroll_bio_type") or 0)==1 and fingerprint is None:
+                fingerprint=row; fingerprint_payload=payload
+            elif int(payload.get("remote_enroll_bio_type") or 0)==9 and face is None:
+                face=row; face_payload=payload
+            elif not payload.get("provision_only") and not payload.get("remote_enroll_bio_type") and row["action"]=="upsert_user" and access is None:
+                access=row
+        mode="both"
+        for payload in (provision_payload,fingerprint_payload,face_payload):
+            candidate=str(payload.get("enrollment_mode") or "").strip().casefold()
+            if candidate in ENROLLMENT_MODES:
+                mode=candidate; break
+        if completed_audit is not None:
+            try: completed_detail=loads(completed_audit["detail_json"] or "{}")
+            except ValueError: completed_detail={}
+            completed_mode=str(completed_detail.get("enrollmentMode") or "").strip().casefold()
+            if completed_mode in ENROLLMENT_MODES: mode=completed_mode
         controlled_f09 = str(device["device_serial"] or "") == CONTROLLED_F09_SERIAL
         def enrollment_step_complete(command) -> bool:
             return bool(
@@ -907,17 +928,33 @@ class BiometricService:
         elif provision is None: phase="setup_pending"
         elif provision["state"] in {"pending","delivered"}: phase="creating_pin"
         elif provision["state"] in {"failed","exhausted"}: phase="failed"; failed_step="create_pin"
-        elif fingerprint is None: phase="starting_fingerprint"
-        elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and not enrollment_step_complete(fingerprint)): phase="enrolling_fingerprint"
-        elif fingerprint["state"] in {"failed","exhausted"}: phase="failed"; failed_step="fingerprint"
-        elif face is None: phase="starting_face"
-        elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and not enrollment_step_complete(face)): phase="enrolling_face"
-        elif face["state"] in {"failed","exhausted"}: phase="failed"; failed_step="face"
-        else: phase="enabling_access"
+        elif mode == "face":
+            if face is None: phase="starting_face"
+            elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and not enrollment_step_complete(face)): phase="enrolling_face"
+            elif face["state"] in {"failed","exhausted"}: phase="failed"; failed_step="face"
+            else: phase="enabling_access"
+        elif mode == "fingerprint":
+            if fingerprint is None: phase="starting_fingerprint"
+            elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and not enrollment_step_complete(fingerprint)): phase="enrolling_fingerprint"
+            elif fingerprint["state"] in {"failed","exhausted"}: phase="failed"; failed_step="fingerprint"
+            else: phase="enabling_access"
+        else:
+            if fingerprint is None: phase="starting_fingerprint"
+            elif fingerprint["state"] in {"pending","delivered"} or (fingerprint["state"]=="acked" and not enrollment_step_complete(fingerprint)): phase="enrolling_fingerprint"
+            elif fingerprint["state"] in {"failed","exhausted"}: phase="failed"; failed_step="fingerprint"
+            elif face is None: phase="starting_face"
+            elif face["state"] in {"pending","delivered"} or (face["state"]=="acked" and not enrollment_step_complete(face)): phase="enrolling_face"
+            elif face["state"] in {"failed","exhausted"}: phase="failed"; failed_step="face"
+            else: phase="enabling_access"
         latest=commands[0] if commands else None
-        return {"phase":phase,"failedStep":failed_step,"deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":str(mapping["device_user_id"]),"enrolledStatus":mapping["enrolled_status"],"lastVerifiedAt":mapping["last_verified_at"],"commandState":latest["state"] if latest else None,"returnCode":latest["return_code"] if latest else None}
+        return {"phase":phase,"failedStep":failed_step,"deviceId":device["id"],"deviceStatus":device["status"],"deviceUserId":str(mapping["device_user_id"]),"enrolledStatus":mapping["enrolled_status"],"lastVerifiedAt":mapping["last_verified_at"],"commandState":latest["state"] if latest else None,"returnCode":latest["return_code"] if latest else None,"enrollmentMode":mode}
 
-    def start_enrollment(self, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+    def start_enrollment(self, person_id: str, *, enrollment_mode: str | None = None, actor_admin_user_id: str) -> dict[str, object]:
+        requested_mode = None
+        if enrollment_mode not in (None, ""):
+            requested_mode = str(enrollment_mode).strip().casefold()
+            if requested_mode not in ENROLLMENT_MODES:
+                raise BiometricValidationError({"enrollmentMode":"Choose fingerprint, face, or both"})
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
             person=connection.execute("SELECT id,display_name,person_type,status FROM customers WHERE id=? AND status!='deleted'",(person_id,)).fetchone()
@@ -928,10 +965,26 @@ class BiometricService:
             if mapping is None:
                 pin=self._next_enrollment_pin(connection,device["id"]); now=self._now(); mapping_id=uuid4().hex
                 connection.execute("INSERT INTO biometric_person_mappings(id,device_id,person_id,device_user_id,device_display_name,enabled,enrolled_status,created_at,updated_at) VALUES (?,?,?,?,?,1,'not_registered',?,?)",(mapping_id,device["id"],person_id,pin,person["display_name"],now,now))
-                self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_started",target_type="customer",target_id=person_id,metadata={"deviceId":device["id"],"deviceUserId":pin})
+                self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_started",target_type="customer",target_id=person_id,metadata={"deviceId":device["id"],"deviceUserId":pin,"enrollmentMode":requested_mode or "both"})
                 connection.commit(); mapping={"id":mapping_id,"device_id":device["id"],"device_user_id":pin,"enrolled_status":"not_registered"}
             else: connection.commit()
         status=self.enrollment_status(person_id)
+        current_mode=str(status.get("enrollmentMode") or "both")
+        if requested_mode and requested_mode != current_mode:
+            if status["phase"] == "setup_pending":
+                current_mode=requested_mode
+            elif status["phase"] == "starting_face" and current_mode == "both" and requested_mode == "fingerprint":
+                try:
+                    self.access_sync.finalize_existing_remote_enrollment(
+                        str(mapping["device_id"]), person_id, str(mapping["device_user_id"]), biometric_type=1,
+                        actor_admin_user_id=actor_admin_user_id,
+                    )
+                except RuntimeError as error:
+                    raise BiometricValidationError({"enrollment": str(error)}) from error
+                return self.enrollment_status(person_id)
+            else:
+                raise BiometricValidationError({"enrollmentMode":"Biometric mode cannot be changed after this enrollment step has started"})
+        selected_mode=requested_mode or current_mode
         if status["phase"] in {"complete","creating_pin","enrolling_fingerprint","enrolling_face","enabling_access"}: return status
         if status["phase"] == "failed" and status.get("failedStep") == "access":
             return status
@@ -942,17 +995,21 @@ class BiometricService:
                     str(mapping["device_id"]), person_id, str(mapping["device_user_id"]),
                     str(person["display_name"] or mapping["device_user_id"]),
                     biometric_type=1 if status["phase"] == "starting_fingerprint" else 9,
-                    actor_admin_user_id=actor_admin_user_id,
+                    enrollment_mode=selected_mode, actor_admin_user_id=actor_admin_user_id,
                 )
             elif failed_step in {"fingerprint", "face"}:
                 self.access_sync.retry_remote_enrollment_step(
                     str(mapping["device_id"]), person_id, str(mapping["device_user_id"]),
                     str(person["display_name"] or mapping["device_user_id"]),
                     biometric_type=1 if failed_step == "fingerprint" else 9,
-                    actor_admin_user_id=actor_admin_user_id,
+                    enrollment_mode=selected_mode, actor_admin_user_id=actor_admin_user_id,
                 )
             else:
-                self.access_sync.queue_provision_user(str(mapping["device_id"]),person_id,str(mapping["device_user_id"]),str(person["display_name"] or mapping["device_user_id"]),actor_admin_user_id=actor_admin_user_id)
+                self.access_sync.queue_provision_user(
+                    str(mapping["device_id"]),person_id,str(mapping["device_user_id"]),
+                    str(person["display_name"] or mapping["device_user_id"]),
+                    enrollment_mode=selected_mode, actor_admin_user_id=actor_admin_user_id,
+                )
         except RuntimeError as error:
             raise BiometricValidationError({"enrollment": str(error)}) from error
         return self.enrollment_status(person_id)

@@ -17,5 +17,15 @@ class MemberAutoF09HttpTests(unittest.TestCase):
    status,payload=request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers); self.assertEqual(status,200); self.assertEqual(len(payload['wireCommands']),2); self.assertIn('userauthorize',payload['wireCommands'][1])
    status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual(payload['enrollment']['phase'],'complete')
 
+ def test_owner_can_choose_fingerprint_only_via_http(self):
+  with running_server() as (server,base):
+   _,headers=prepare_owner(server,base)
+   status,created=request_json(base,'/api/admin/customers',method='POST',body=customer_payload(phone='+919876543218'),headers=headers); self.assertEqual(status,201); person=created['customer']['id']
+   status,device=request_json(base,'/api/admin/biometric/devices',method='POST',body={'name':'Enrollment Simulator','vendor':'zkteco','model':'F09','deviceIdentifier':'sim-http-finger','deviceSerial':'SIM-HTTP-FINGER','connectionMode':'adms','timezone':'Asia/Kolkata'},headers=headers); self.assertEqual(status,201); did=device['device']['id']
+   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}/start',method='POST',body={'mode':'fingerprint'},headers=headers); self.assertEqual(status,200); self.assertEqual(payload['enrollment']['enrollmentMode'],'fingerprint')
+   request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers)
+   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual(payload['enrollment']['phase'],'enrolling_fingerprint')
+   status,payload=request_json(base,f'/api/admin/biometric/devices/{did}/access-simulate',method='POST',headers=headers); self.assertTrue(all('TYPE=9' not in line for line in payload['wireCommands']))
+   status,payload=request_json(base,f'/api/admin/biometric/enrollment/{person}',headers=headers); self.assertEqual(payload['enrollment']['phase'],'enabling_access')
 
 if __name__=='__main__': unittest.main()

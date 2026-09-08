@@ -983,10 +983,13 @@ def _biometric_enrollment(handler: Any, person_id: str, action: str, request_id:
         return origin_failure
     handler.server.admin_service.require_permission(session, "members.manage")
     _require_csrf(handler, session)
-    handler._require_empty_body()
     if action == "start":
-        result = handler.server.biometric_service.start_enrollment(person_id, actor_admin_user_id=session.admin_user_id)
+        payload = handler._json_body(maximum=ADMIN_JSON_LIMIT) if handler._content_length() else {}
+        result = handler.server.biometric_service.start_enrollment(
+            person_id, enrollment_mode=payload.get("mode"), actor_admin_user_id=session.admin_user_id
+        )
     elif action == "complete":
+        handler._require_empty_body()
         result = handler.server.biometric_service.complete_enrollment(person_id, actor_admin_user_id=session.admin_user_id)
     else:
         return handler._method_not_allowed({"GET", "HEAD", "POST"}, request_id, send_body)

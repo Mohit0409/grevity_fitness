@@ -64,6 +64,34 @@ class MemberAutoF09Tests(unittest.TestCase):
    self.assertNotIn('SECRET_TEMPLATE',all_text); self.assertNotIn('SECRET_PHOTO',all_text)
    self.assertEqual(c.execute("SELECT enrolled_status FROM biometric_person_mappings WHERE person_id=?",(m['id'],)).fetchone()[0],'registered')
 
+ def test_fingerprint_only_is_pin_then_fingerprint_then_access(self):
+  m=self.member('41'); started=self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',actor_admin_user_id='admin-1')
+  self.assertEqual((started['phase'],started['enrollmentMode']),('creating_pin','fingerprint'))
+  _,wire=self.poll(); self.assertIn(':DATA UPDATE user ',wire); self.assertEqual(self.ack(wire),(200,'OK'))
+  status=self.bio.enrollment_status(m['id']); self.assertEqual((status['phase'],status['enrollmentMode']),('enrolling_fingerprint','fingerprint'))
+  _,finger=self.poll(); self.assertIn('ENROLL_BIO TYPE=1',finger); self.assertNotIn('TYPE=9',finger)
+  self.assertEqual(self.ack(finger),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'enabling_access')
+  pin=self.bio.enrollment_status(m['id'])['deviceUserId']
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:9%'",(pin,)).fetchone()[0],0)
+   self.assertEqual(c.execute("SELECT enrolled_status FROM biometric_person_mappings WHERE person_id=?",(m['id'],)).fetchone()[0],'registered')
+  _,access=self.poll(); self.assertIn('DATA UPDATE userauthorize',access); self.assertNotIn('ENROLL_BIO',access)
+  self.assertEqual(self.ack(access),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'complete')
+
+ def test_face_only_is_pin_then_face_then_access(self):
+  m=self.member('42'); started=self.bio.start_enrollment(m['id'],enrollment_mode='face',actor_admin_user_id='admin-1')
+  self.assertEqual((started['phase'],started['enrollmentMode']),('creating_pin','face'))
+  _,wire=self.poll(); self.assertIn(':DATA UPDATE user ',wire); self.assertEqual(self.ack(wire),(200,'OK'))
+  status=self.bio.enrollment_status(m['id']); self.assertEqual((status['phase'],status['enrollmentMode']),('enrolling_face','face'))
+  _,face=self.poll(); self.assertIn('ENROLL_BIO TYPE=9',face); self.assertNotIn('TYPE=1',face)
+  self.assertEqual(self.ack(face),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'enabling_access')
+  pin=self.bio.enrollment_status(m['id'])['deviceUserId']
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:1%'",(pin,)).fetchone()[0],0)
+   self.assertEqual(c.execute("SELECT enrolled_status FROM biometric_person_mappings WHERE person_id=?",(m['id'],)).fetchone()[0],'registered')
+  _,access=self.poll(); self.assertIn('DATA UPDATE userauthorize',access); self.assertNotIn('ENROLL_BIO',access)
+  self.assertEqual(self.ack(access),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'complete')
+
  def test_enroll_bio_accepts_ack_before_biodata_and_deduplicates_receipts(self):
   m=self.member('29'); self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')
   _,wire=self.poll(); self.assertEqual(self.ack(wire),(200,'OK'))
@@ -168,6 +196,26 @@ class RealOperationalEnrollmentTests(MemberAutoF09Tests):
   self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'starting_face')
   resumed=self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1'); self.assertEqual(resumed['phase'],'enrolling_face')
   _,face_wire=self.poll(); self.assertIn('ENROLL_BIO TYPE=9',face_wire); self.assertNotIn('TYPE=1',face_wire)
+
+ def test_real_operational_historical_fingerprint_can_finish_without_face_or_reenrollment(self):
+  m=self.member('77'); self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')
+  _,wire=self.poll(); self.assertEqual(self.ack_only(wire),(200,'OK'))
+  _,finger=self.poll(); self.assertIn('ENROLL_BIO TYPE=1',finger); self.assertEqual(self.ack_only(finger),(200,'OK'))
+  status=self.bio.enrollment_status(m['id']); pin=status['deviceUserId']
+  with self.db.session() as c:
+   face=c.execute("SELECT id FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:9%'",(pin,)).fetchone()
+   self.assertIsNotNone(face); c.execute("DELETE FROM biometric_access_commands WHERE id=?",(face['id'],)); c.commit()
+  self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'starting_face')
+  with self.db.session() as c:
+   fingerprint_before=c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:1%'",(pin,)).fetchone()[0]
+  finished=self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',actor_admin_user_id='admin-1')
+  self.assertEqual((finished['phase'],finished['enrollmentMode']),('enabling_access','fingerprint'))
+  with self.db.session() as c:
+   self.assertEqual(c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:1%'",(pin,)).fetchone()[0],fingerprint_before)
+   self.assertEqual(c.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE device_user_id=? AND payload_json LIKE '%remote_enroll_bio_type%:9%'",(pin,)).fetchone()[0],0)
+   self.assertEqual(c.execute("SELECT enrolled_status FROM biometric_person_mappings WHERE person_id=?",(m['id'],)).fetchone()[0],'registered')
+  _,access=self.poll(); self.assertIn('DATA UPDATE userauthorize',access); self.assertNotIn('ENROLL_BIO',access)
+  self.assertEqual(self.ack(access),(200,'OK')); self.assertEqual(self.bio.enrollment_status(m['id'])['phase'],'complete')
 
  def test_real_operational_failed_access_retries_only_authorization_after_cooldown(self):
   m=self.member('28'); self.bio.start_enrollment(m['id'],actor_admin_user_id='admin-1')
