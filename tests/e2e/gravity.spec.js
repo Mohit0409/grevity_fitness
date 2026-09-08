@@ -1072,7 +1072,16 @@ async function mockAdminSoftware(page, options = {}) {
     const body = route.request().postDataJSON();
     if (body.confirmCustomerId !== customerId) return json(route, 422, { error: 'admin_software_validation', fields: { confirmation: 'Delete confirmation does not match this member' } });
     customer.status = 'deleted'; customer.phoneVerified = false; customer.deletedAt = now;
-    return json(route, 200, { customer: { ...customer }, accessSync: { checked: 1, changed: 1, commandsQueued: 1 }, historyPreserved: true });
+    return json(route, 200, { customer: { ...customer }, f09Delete: { mapped: true, queued: true, deviceUserId: '777', commandId: 'delete-f09-1', state: 'pending' }, historyPreserved: true });
+  });
+
+  await page.route(/\/api\/admin\/customers\/[^/]+\/delete-f09$/, (route) => {
+    const customerId = decodeURIComponent(new URL(route.request().url()).pathname.split('/').slice(-2)[0]);
+    const customer = findCustomer(customerId);
+    if (!customer || customer.status !== 'deleted' || customer.personType !== 'member') return json(route, 404, { error: 'admin_software_not_found' });
+    const body = route.request().postDataJSON();
+    if (body.confirmCustomerId !== customerId) return json(route, 422, { error: 'admin_software_validation' });
+    return json(route, 200, { f09Delete: { mapped: true, queued: true, deviceUserId: '777', commandId: 'delete-f09-cleanup', state: 'pending' } });
   });
 
   await page.route(/\/api\/admin\/customers\/[^/]+\/restore$/, (route) => {
@@ -1371,7 +1380,7 @@ test('owner Delete Member tool archives a member and can safely restore them ina
   await page.locator('#deleteMemberAcknowledge').check();
   await page.locator('#confirmDeleteMember').click();
   await expect(dialog).toBeHidden();
-  await expect(page.locator('#flash')).toContainText('F09 access is being disabled');
+  await expect(page.locator('#flash')).toContainText('F09 PIN 777 is queued for deletion from the machine');
   await expect(page.locator('#deleteMembersBody')).not.toContainText('Ravi Patel');
   expect(fixture.customers.find((item) => item.id === 'cust-ravi').status).toBe('deleted');
   expect(fixture.memberships['cust-ravi']).toHaveLength(1);
@@ -1389,6 +1398,8 @@ test('owner Delete Member tool archives a member and can safely restore them ina
     await page.locator('#deletedMembersArchive > summary').click();
   }
   const deletedRow = page.locator('#deletedMembersBody tr').filter({ hasText: 'Ravi Patel' });
+  await deletedRow.getByRole('button', { name: 'Delete from F09' }).click();
+  await expect(page.locator('#flash')).toContainText('F09 PIN 777 is queued for deletion from the machine');
   await deletedRow.getByRole('button', { name: 'Restore as inactive' }).click();
   await expect(page.locator('#flash')).toContainText('restored as inactive');
   await expect(page.locator('#deletedMembersBody')).not.toContainText('Ravi Patel');

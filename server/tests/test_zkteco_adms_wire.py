@@ -33,6 +33,10 @@ class ZKTecoAdmsWireTests(unittest.TestCase):
             wire.encode_user_authorize_delete(15582, pin="101"),
             "C:15582:DATA DELETE userauthorize Pin=101",
         )
+        self.assertEqual(
+            wire.encode_user_delete(15583, pin="101"),
+            "C:15583:DATA DELETE user Pin=101",
+        )
 
     def test_acknowledgement_parser_matches_observed_device_return(self) -> None:
         ack = wire.parse_command_ack("ID=15551&Return=0&CMD=DATA UPDATE")
@@ -53,10 +57,9 @@ class ZKTecoAdmsWireTests(unittest.TestCase):
                          "C:396:ENROLL_BIO TYPE=9\tNO=0\tPIN=101\tRETRY=3\tOVERWRITE=1\tMODE=1")
         with self.assertRaises(ValueError): wire.encode_enroll_bio(397, pin="101", biometric_type=2)
 
-    def test_biometric_template_and_user_delete_encoders_do_not_exist(self) -> None:
+    def test_biometric_template_upload_encoders_do_not_exist(self) -> None:
         self.assertFalse(hasattr(wire, "encode_biodata_update"))
         self.assertFalse(hasattr(wire, "encode_biophoto_update"))
-        self.assertFalse(hasattr(wire, "encode_user_delete"))
 
 
 if __name__ == "__main__":

@@ -546,5 +546,45 @@ class AdminSoftwareHttpTests(unittest.TestCase):
             self.assertEqual(restored["restoredStatus"], "disabled")
 
 
+    def test_delete_member_http_queues_full_f09_user_delete_for_exact_mapping(self):
+        with running_server() as (server, base):
+            _issue, headers = prepare_owner(server, base)
+            status, created = request_json(
+                base, "/api/admin/customers", method="POST",
+                body=customer_payload(phone="+919876500778", paid=0), headers=headers,
+            )
+            self.assertEqual(status, 201)
+            customer_id = created["customer"]["id"]
+            status, device_payload = request_json(
+                base, "/api/admin/biometric/devices", method="POST",
+                body={"name": "Delete Test F09", "vendor": "zkteco", "model": "F09",
+                      "deviceIdentifier": "SIM-F09-DELETE-HTTP", "deviceSerial": "SIM-F09-DELETE-HTTP",
+                      "connectionMode": "adms"}, headers=headers,
+            )
+            self.assertEqual(status, 201)
+            device_id = device_payload["device"]["id"]
+            status, _mapping = request_json(
+                base, "/api/admin/biometric/mappings", method="POST",
+                body={"deviceId": device_id, "deviceUserId": "991", "personId": customer_id}, headers=headers,
+            )
+            self.assertEqual(status, 201)
+            status, deleted = request_json(
+                base, f"/api/admin/customers/{customer_id}/delete", method="POST",
+                body={"confirmCustomerId": customer_id}, headers=headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(deleted["customer"]["status"], "deleted")
+            self.assertEqual(deleted["f09Delete"]["deviceUserId"], "991")
+            self.assertTrue(deleted["f09Delete"]["queued"])
+            with server.database.session() as connection:
+                command = connection.execute(
+                    "SELECT action,payload_json,state FROM biometric_access_commands "
+                    "WHERE device_id=? AND device_user_id='991' ORDER BY rowid DESC LIMIT 1", (device_id,),
+                ).fetchone()
+            self.assertEqual(command["action"], "disable_user")
+            self.assertEqual(command["state"], "pending")
+            self.assertTrue(json.loads(command["payload_json"])["delete_user"])
+
+
 if __name__ == "__main__":
     unittest.main()

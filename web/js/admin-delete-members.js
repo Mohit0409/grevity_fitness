@@ -80,9 +80,11 @@
       const membership = document.createElement('td'); membership.textContent = membershipLabel(member);
       const deletedAt = document.createElement('td'); deletedAt.textContent = formatDate(member.deletedAt);
       const action = document.createElement('td');
+      const deleteF09 = document.createElement('button'); deleteF09.type = 'button'; deleteF09.className = 'danger-action'; deleteF09.textContent = 'Delete from F09';
+      deleteF09.addEventListener('click', () => cleanupF09(member, deleteF09));
       const restore = document.createElement('button'); restore.type = 'button'; restore.className = 'ghost'; restore.textContent = 'Restore as inactive';
       restore.addEventListener('click', () => restoreMember(member, restore));
-      action.appendChild(restore);
+      action.append(deleteF09, restore);
       row.append(name, phone, membership, deletedAt, action);
       body.appendChild(row);
     });
@@ -158,14 +160,34 @@
     setBusy(button, true, 'Deleting...');
     $('deleteMemberError').textContent = '';
     try {
-      await core().api(`/api/admin/customers/${encodeURIComponent(member.id)}/delete`, {
+      const result = await core().api(`/api/admin/customers/${encodeURIComponent(member.id)}/delete`, {
         method: 'POST', body: { confirmCustomerId: member.id },
       });
       $('deleteMemberDialog').close();
-      core().flash(`${member.displayName || 'Member'} deleted from normal operations. Login is blocked, F09 access is being disabled, and history is preserved.`);
+      const f09 = result?.f09Delete;
+      const f09Text = f09?.mapped ? ` F09 PIN ${f09.deviceUserId} is queued for deletion from the machine.` : ' No active F09 mapping was linked.';
+      core().flash(`${member.displayName || 'Member'} deleted from normal operations.${f09Text} Gravity history is preserved.`);
       await Promise.all([loadCandidates(), loadDeleted()]);
     } catch (error) {
       $('deleteMemberError').textContent = error?.message || 'Member could not be deleted.';
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function cleanupF09(member, button) {
+    setBusy(button, true, 'Deleting from F09...');
+    try {
+      const result = await core().api(`/api/admin/customers/${encodeURIComponent(member.id)}/delete-f09`, {
+        method: 'POST', body: { confirmCustomerId: member.id },
+      });
+      const f09 = result?.f09Delete;
+      core().flash(f09?.mapped
+        ? `F09 PIN ${f09.deviceUserId} is queued for deletion from the machine.`
+        : 'No active F09 user remains linked to this deleted member.');
+      await loadDeleted();
+    } catch (error) {
+      core().flash(error?.message || 'F09 user could not be deleted.', 'error');
     } finally {
       setBusy(button, false);
     }

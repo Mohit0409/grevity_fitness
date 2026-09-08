@@ -485,17 +485,55 @@ def _customer_delete(handler: Any, customer_id: str, request_id: str, send_body:
     payload = handler._json_body(maximum=ADMIN_JSON_LIMIT)
     if str(payload.get("confirmCustomerId", "")) != customer_id:
         raise AdminSoftwareValidationError({"confirmation": "Delete confirmation does not match this member"})
-    customer = handler.server.admin_software_service.delete_member(
-        customer_id, actor_admin_user_id=session.admin_user_id
-    )
-    access = handler.server.biometric_service.refresh_person_access(
-        customer_id, actor_admin_user_id=session.admin_user_id
-    )
+    with handler.server.database.session() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        customer = handler.server.admin_software_service._delete_member_in_connection(
+            connection, customer_id, actor_admin_user_id=session.admin_user_id
+        )
+        try:
+            f09_delete = handler.server.biometric_service.access_sync.queue_delete_person_user(
+                connection, customer_id, actor_admin_user_id=session.admin_user_id
+            )
+        except RuntimeError as error:
+            connection.rollback()
+            raise AdminSoftwareConflict(str(error)) from error
+        connection.commit()
     return _json(
         handler, HTTPStatus.OK,
-        {"customer": customer, "accessSync": access, "historyPreserved": True},
+        {"customer": customer, "f09Delete": f09_delete, "historyPreserved": True},
         request_id, send_body,
     )
+
+
+def _customer_delete_f09(handler: Any, customer_id: str, request_id: str, send_body: bool) -> HTTPStatus:
+    origin_failure = _same_origin(handler, request_id, send_body)
+    if origin_failure is not None:
+        return origin_failure
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "members.delete")
+    _require_csrf(handler, session)
+    payload = handler._json_body(maximum=ADMIN_JSON_LIMIT)
+    if str(payload.get("confirmCustomerId", "")) != customer_id:
+        raise AdminSoftwareValidationError({"confirmation": "F09 delete confirmation does not match this member"})
+    with handler.server.database.session() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT status,person_type FROM customers WHERE id=?", (customer_id,)
+        ).fetchone()
+        if row is None or row["status"] != "deleted" or row["person_type"] != "member":
+            connection.rollback()
+            raise AdminSoftwareNotFound("Deleted member not found")
+        try:
+            f09_delete = handler.server.biometric_service.access_sync.queue_delete_person_user(
+                connection, customer_id, actor_admin_user_id=session.admin_user_id
+            )
+        except RuntimeError as error:
+            connection.rollback()
+            raise AdminSoftwareConflict(str(error)) from error
+        connection.commit()
+    return _json(handler, HTTPStatus.OK, {"f09Delete": f09_delete}, request_id, send_body)
 
 
 def _customer_restore(handler: Any, customer_id: str, request_id: str, send_body: bool) -> HTTPStatus:
@@ -1159,6 +1197,12 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
             if customer_id and "/" not in customer_id:
                 if handler.command == "POST":
                     return _customer_delete(handler, customer_id, request_id, send_body)
+                return handler._method_not_allowed({"POST"}, request_id, send_body)
+        if path.startswith("/api/admin/customers/") and path.endswith("/delete-f09"):
+            customer_id = path.removeprefix("/api/admin/customers/").removesuffix("/delete-f09").strip("/")
+            if customer_id and "/" not in customer_id:
+                if handler.command == "POST":
+                    return _customer_delete_f09(handler, customer_id, request_id, send_body)
                 return handler._method_not_allowed({"POST"}, request_id, send_body)
         if path.startswith("/api/admin/customers/") and path.endswith("/restore"):
             customer_id = path.removeprefix("/api/admin/customers/").removesuffix("/restore").strip("/")

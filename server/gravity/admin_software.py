@@ -585,58 +585,61 @@ class AdminSoftwareService:
             connection.commit()
         return result
 
-    def delete_member(self, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+    def _delete_member_in_connection(self, connection, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         now = self._now()
+        row = connection.execute(
+            "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+            "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+            (customer_id,),
+        ).fetchone()
+        if row is None or row["status"] == "deleted":
+            raise AdminSoftwareNotFound("Member not found")
+        if row["person_type"] != "member":
+            raise AdminSoftwareValidationError({"member": "Only member records can be deleted here"})
+        incomplete = connection.execute(
+            "SELECT device_user_id FROM biometric_person_mappings "
+            "WHERE person_id=? AND enabled=1 AND enrolled_status='not_registered' LIMIT 1",
+            (customer_id,),
+        ).fetchone()
+        if incomplete is not None:
+            raise AdminSoftwareConflict(
+                f"F09 setup for PIN {incomplete['device_user_id']} is incomplete. Finish that setup before deleting this member."
+            )
+        previous_status = str(row["status"])
+        connection.execute(
+            "UPDATE customers SET status='deleted',phone_verified=0,updated_at=? WHERE id=?",
+            (now, customer_id),
+        )
+        connection.execute(
+            "UPDATE customer_sessions SET revoked_at=?,revoke_reason='admin_deleted' "
+            "WHERE customer_id=? AND revoked_at IS NULL",
+            (now, customer_id),
+        )
+        connection.execute(
+            "UPDATE notification_reminders SET state='suppressed',updated_at=? "
+            "WHERE customer_id=? AND state='pending'",
+            (now, customer_id),
+        )
+        self.admin_service._audit(
+            connection, actor_admin_user_id, "member_deleted",
+            target_type="customer", target_id=customer_id,
+            metadata={"previousStatus": previous_status, "historyPreserved": True},
+        )
+        deleted = connection.execute(
+            "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
+            "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
+            (customer_id,),
+        ).fetchone()
+        return self._safe_customer(deleted)
+
+    def delete_member(self, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         with self.database.session() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
-                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
-                (customer_id,),
-            ).fetchone()
-            if row is None or row["status"] == "deleted":
-                connection.rollback()
-                raise AdminSoftwareNotFound("Member not found")
-            if row["person_type"] != "member":
-                connection.rollback()
-                raise AdminSoftwareValidationError({"member": "Only member records can be deleted here"})
-            incomplete = connection.execute(
-                "SELECT device_user_id FROM biometric_person_mappings "
-                "WHERE person_id=? AND enabled=1 AND enrolled_status='not_registered' LIMIT 1",
-                (customer_id,),
-            ).fetchone()
-            if incomplete is not None:
-                connection.rollback()
-                raise AdminSoftwareConflict(
-                    f"F09 setup for PIN {incomplete['device_user_id']} is incomplete. Finish that setup before deleting this member."
-                )
-            previous_status = str(row["status"])
-            connection.execute(
-                "UPDATE customers SET status='deleted',phone_verified=0,updated_at=? WHERE id=?",
-                (now, customer_id),
+            deleted = self._delete_member_in_connection(
+                connection, customer_id, actor_admin_user_id=actor_admin_user_id
             )
-            connection.execute(
-                "UPDATE customer_sessions SET revoked_at=?,revoke_reason='admin_deleted' "
-                "WHERE customer_id=? AND revoked_at IS NULL",
-                (now, customer_id),
-            )
-            connection.execute(
-                "UPDATE notification_reminders SET state='suppressed',updated_at=? "
-                "WHERE customer_id=? AND state='pending'",
-                (now, customer_id),
-            )
-            self.admin_service._audit(
-                connection, actor_admin_user_id, "member_deleted",
-                target_type="customer", target_id=customer_id,
-                metadata={"previousStatus": previous_status, "historyPreserved": True},
-            )
-            deleted = connection.execute(
-                "SELECT id,status,display_name,email,phone_e164,phone_verified,person_type,joined_at,"
-                "staff_designation,admin_note,created_at,last_login_at FROM customers WHERE id=?",
-                (customer_id,),
-            ).fetchone()
             connection.commit()
-        return self._safe_customer(deleted)
+        return deleted
 
     def restore_deleted_member(self, customer_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
         now = self._now()
@@ -650,6 +653,16 @@ class AdminSoftwareService:
             if row is None or row["status"] != "deleted" or row["person_type"] != "member":
                 connection.rollback()
                 raise AdminSoftwareNotFound("Deleted member not found")
+            pending_f09_delete = connection.execute(
+                "SELECT 1 FROM biometric_access_commands c JOIN biometric_person_mappings m "
+                "ON m.device_id=c.device_id AND m.device_user_id=c.device_user_id "
+                "WHERE m.person_id=? AND c.state IN ('pending','delivered') "
+                "AND c.payload_json LIKE '%\"delete_user\":true%' LIMIT 1",
+                (customer_id,),
+            ).fetchone()
+            if pending_f09_delete is not None:
+                connection.rollback()
+                raise AdminSoftwareConflict("F09 deletion is still pending. Wait for the machine to acknowledge it before restoring this member.")
             phone = row["phone_e164"]
             if phone and connection.execute(
                 "SELECT 1 FROM customers WHERE phone_e164=? AND status!='deleted' AND id<>? LIMIT 1",

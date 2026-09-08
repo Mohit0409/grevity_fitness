@@ -91,6 +91,11 @@ def encode_user_authorize_delete(command_id: int, *, pin: object) -> str:
     return f"C:{number}:DATA DELETE userauthorize Pin={_pin(pin)}"
 
 
+def encode_user_delete(command_id: int, *, pin: object) -> str:
+    number = _command_id(command_id)
+    return f"C:{number}:DATA DELETE user Pin={_pin(pin)}"
+
+
 def encode_enroll_bio(
     command_id: int, *, pin: object, biometric_type: int, no: int = 0,
     retry: int = 3, overwrite: bool = True, mode: int = 1,
@@ -126,5 +131,6 @@ def parse_command_ack(text: str) -> AdmsCommandAck:
     return AdmsCommandAck(command_id, return_code, command)
 
 
-# Intentionally absent: biometric template/image upload and DATA DELETE user encoders.
+# Biometric template/image upload encoders remain intentionally absent.
+# DATA DELETE user is used only for explicit owner-confirmed member deletion from the F09.
 # ENROLL_BIO only tells the F09 to capture locally; Gravity never supplies a biometric template.

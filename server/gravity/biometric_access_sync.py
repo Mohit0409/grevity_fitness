@@ -7,7 +7,7 @@ from uuid import uuid4
 import time
 
 from .zkteco_adms_wire import (
-    encode_enroll_bio, encode_user_authorize_delete, encode_user_authorize_update, encode_user_update, parse_command_ack,
+    encode_enroll_bio, encode_user_authorize_delete, encode_user_authorize_update, encode_user_delete, encode_user_update, parse_command_ack,
 )
 
 
@@ -151,6 +151,56 @@ class BiometricAccessSyncService:
             self._audit(connection,device_id,"desired",person_id=person_id,device_user_id=pin,command_id=command_id,detail={"action":"provision_user","provisionOnly":True,"simulatorOnly":self._simulator_device(device)})
             self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_provision_queued",target_type="customer",target_id=person_id,metadata={"deviceId":device_id,"deviceUserId":pin})
             connection.commit(); return command_id
+
+    def queue_delete_person_user(self, connection, person_id: str, *, actor_admin_user_id: str) -> dict[str, object]:
+        mappings = connection.execute(
+            "SELECT m.*,d.device_serial,d.connection_mode,d.enabled AS device_enabled FROM biometric_person_mappings m "
+            "JOIN biometric_devices d ON d.id=m.device_id WHERE m.person_id=? AND m.enabled=1 "
+            "AND d.enabled=1 AND d.connection_mode='adms' ORDER BY m.created_at,m.device_user_id",
+            (person_id,),
+        ).fetchall()
+        eligible = [row for row in mappings if self._simulator_device(row) or str(row["device_serial"] or "") == "NYU7251400254"]
+        if not eligible:
+            return {"mapped": False, "queued": False, "deviceUserId": None, "commandId": None}
+        if len(eligible) != 1:
+            raise RuntimeError("Member deletion requires exactly one controlled F09 mapping")
+        mapping = eligible[0]
+        if str(mapping["enrolled_status"]) != "registered":
+            raise RuntimeError(f"F09 setup for PIN {mapping['device_user_id']} is incomplete")
+        pin = str(mapping["device_user_id"])
+        existing = connection.execute(
+            "SELECT id,state,return_code,payload_json FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
+            "AND action='disable_user' ORDER BY rowid DESC LIMIT 1",
+            (mapping["device_id"], pin),
+        ).fetchone()
+        if existing is not None and str(existing["state"]) in {"pending", "delivered"} and bool(loads(existing["payload_json"] or "{}").get("delete_user")):
+            if not self._simulator_device(mapping):
+                self._real_runtime_command_ids.add(str(existing["id"]))
+            self._operational_runtime_pins.add(pin)
+            return {"mapped": True, "queued": False, "deviceUserId": pin, "commandId": str(existing["id"]), "state": str(existing["state"])}
+        self._allow_operational_pin(connection, str(mapping["device_id"]), pin)
+        command_id = uuid4().hex
+        payload = {
+            "pin": pin, "person_id": person_id, "delete_user": True,
+            "deletion_actor_admin_user_id": actor_admin_user_id,
+        }
+        connection.execute(
+            "INSERT INTO biometric_access_commands(id,device_id,device_serial,device_user_id,action,payload_json,state,created_at) "
+            "VALUES (?,?,?,?,?,?,'pending',?)",
+            (command_id, mapping["device_id"], mapping["device_serial"], pin, "disable_user",
+             self._payload_json(payload), self._now()),
+        )
+        if not self._simulator_device(mapping):
+            self._real_runtime_command_ids.add(command_id)
+        self._audit(connection, str(mapping["device_id"]), "user_delete_queued", person_id=person_id,
+                    device_user_id=pin, command_id=command_id,
+                    detail={"action": "delete_user", "ownerConfirmed": True, "simulatorOnly": self._simulator_device(mapping)})
+        self.admin_service._audit(
+            connection, actor_admin_user_id, "biometric_user_delete_queued",
+            target_type="customer", target_id=person_id,
+            metadata={"deviceId": str(mapping["device_id"]), "deviceUserId": pin},
+        )
+        return {"mapped": True, "queued": True, "deviceUserId": pin, "commandId": command_id, "state": "pending"}
 
     def _queue_remote_enroll_bio(self, connection, device, *, person_id: str, pin: str, name: str,
                                  biometric_type: int, enrollment_mode: str = "both", actor_admin_user_id: str) -> str:
@@ -682,6 +732,8 @@ class BiometricAccessSyncService:
     def _wire_preview(command, payload: Mapping[str, object]) -> list[str]:
         base = int(command["protocol_id"]) * 10
         pin = payload.get("pin")
+        if payload.get("delete_user"):
+            return [encode_user_delete(base + 1, pin=pin)]
         if command["action"] == "upsert_user" and payload.get("provision_only"):
             return [encode_user_update(base + 1, pin=pin, name=payload.get("name"), valid_from=None, valid_until=None)]
         if command["action"] == "upsert_user" and payload.get("remote_enroll_bio_type"):
@@ -898,7 +950,29 @@ class BiometricAccessSyncService:
                 elif payload.get("remote_enroll_bio_type"):
                     keep_operational_pin = True
                     self._advance_remote_enrollment(connection, device, command, payload)
-                if self._simulator_device(device) and not payload.get("remote_enroll_bio_type"):
+                elif payload.get("delete_user"):
+                    person_id = str(payload.get("person_id") or "")
+                    connection.execute(
+                        "UPDATE biometric_person_mappings SET enabled=0,updated_at=? WHERE device_id=? AND device_user_id=? AND person_id=?",
+                        (now, device_id, command["device_user_id"], person_id),
+                    )
+                    connection.execute(
+                        "DELETE FROM biometric_access_desired WHERE device_id=? AND device_user_id=?",
+                        (device_id, command["device_user_id"]),
+                    )
+                    connection.execute(
+                        "DELETE FROM biometric_device_users WHERE device_id=? AND device_user_id=?",
+                        (device_id, command["device_user_id"]),
+                    )
+                    self._audit(connection, device_id, "user_deleted", person_id=person_id or None,
+                                device_user_id=command["device_user_id"], command_id=command["id"],
+                                detail={"returnCode": 0, "fullUserDeleted": True})
+                    actor_id = str(payload.get("deletion_actor_admin_user_id") or "")
+                    if actor_id:
+                        self.admin_service._audit(connection, actor_id, "biometric_user_deleted",
+                                                  target_type="customer", target_id=person_id or None,
+                                                  metadata={"deviceId": device_id, "deviceUserId": str(command["device_user_id"])})
+                if self._simulator_device(device) and not payload.get("remote_enroll_bio_type") and not payload.get("delete_user"):
                     enabled = bool(payload.get("enabled"))
                     connection.execute(
                         "INSERT INTO biometric_device_users(id,device_id,device_user_id,display_name,privilege,enabled,synced_at,raw_payload_json) "
