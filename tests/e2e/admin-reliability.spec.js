@@ -98,6 +98,7 @@ test('slow and interrupted notification APIs remain usable and scan double-click
 
 test('biometric attendance and device workspaces are usable on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  let attendanceDeviceLastSeen = Math.floor(Date.now() / 1000);
   await mockAdminShell(page, { authenticated: true }, ['dashboard.view', 'attendance.view', 'members.read', 'biometric.manage']);
   await page.route('**/api/admin/attendance/stats?*', (route) => route.fulfill({
     status: 200,
@@ -109,7 +110,7 @@ test('biometric attendance and device workspaces are usable on mobile', async ({
         members: 1,
         staff: 0,
         totalVisits: 1,
-        devices: [{ id: 'device-1', name: 'Mock F09', status: 'online' }],
+        devices: [{ id: 'device-1', name: 'Mock F09', status: 'online', lastSeenAt: attendanceDeviceLastSeen }],
       },
     }),
   }));
@@ -174,6 +175,11 @@ test('biometric attendance and device workspaces are usable on mobile', async ({
   await expect(page.locator('#viewTitle')).toHaveText('Attendance');
   await expect(page.locator('#attendanceMobileList')).toContainText('Rahul Sharma');
   await expect(page.locator('#attendanceMobileList')).toContainText('Mock F09');
+  const deviceStatus = page.locator('#attendanceStats .software-stat').filter({ hasText: 'Device status' });
+  await expect(deviceStatus.locator('strong')).toHaveText('1');
+  attendanceDeviceLastSeen = Math.floor(Date.now() / 1000) - 600;
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(deviceStatus.locator('strong')).toHaveText('0');
 
   await page.locator('#sidebarOpen').click();
   await page.locator('#advancedNav > summary').click();

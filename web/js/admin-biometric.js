@@ -111,13 +111,20 @@
 
   function renderAttendanceStats(stats) {
     const root = $('attendanceStats');
+    const devices = stats.devices || [];
+    const now = Math.floor(Date.now() / 1000);
+    const freshDevices = devices.filter((device) => {
+      const lastSeen = Number(device.lastSeenAt);
+      const age = now - lastSeen;
+      return device.status === 'online' && Number.isFinite(lastSeen) && age >= -5 && age < 120;
+    });
     root.replaceChildren(
       renderStat('Present today', stats.presentToday || 0, stats.date || ''),
       renderStat('Members', stats.members || 0),
       renderStat('Staff', stats.staff || 0),
       renderStat('Fingerprint scans', stats.verificationCounts?.fingerprint || 0),
       renderStat('Face scans', stats.verificationCounts?.face || 0),
-      renderStat('Device status', (stats.devices || []).filter((device) => device.status === 'online').length, `${(stats.devices || []).length} configured`)
+      renderStat('Device status', freshDevices.length, `${devices.length} configured`)
     );
   }
 

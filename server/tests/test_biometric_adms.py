@@ -176,6 +176,47 @@ class BiometricAdmsBridgeTests(unittest.TestCase):
         self.assertEqual([(r["device_user_id"], r["verification_type"], r["is_duplicate"]) for r in rows], [("506", "fingerprint", 0), ("506", "face", 1), ("506", "face", 1)])
         self.assertEqual(visits, 1)
 
+    def test_operlog_is_acked_discarded_and_does_not_block_following_attendance(self) -> None:
+        member = self._member()
+        self.biometric.create_mapping(
+            {"deviceId": self.device["id"], "deviceUserId": "506", "personId": member["id"]},
+            actor_admin_user_id="admin-1",
+        )
+        marker = "OPERLOG-TEMPLATE-MUST-NOT-PERSIST-917"
+        operlog = (
+            "USER PIN=506\tName=ADMS Member\tPasswd=secret\tCard=0\n"
+            f"FP PIN=506\tFID=6\tSize=680\tValid=1\tTMP={marker}\n"
+            f"FACE PIN=506\tSize=3052\tValid=1\tTMP={marker}"
+        )
+        status, response = self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/cdata?SN=SIM-F09-ADMS&table=OPERLOG", operlog
+        ))
+        self.assertEqual((status, response), (200, "OK:3"))
+        with self.database.session() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM attendance_events").fetchone()[0], 0)
+            for table_row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                table = str(table_row[0])
+                for column in connection.execute(f'PRAGMA table_info("{table}")').fetchall():
+                    if "TEXT" not in str(column[2]).upper():
+                        continue
+                    name = str(column[1]).replace('"', '""')
+                    found = connection.execute(
+                        f'SELECT 1 FROM "{table}" WHERE CAST("{name}" AS TEXT) LIKE ? LIMIT 1',
+                        (f"%{marker}%",),
+                    ).fetchone()
+                    self.assertIsNone(found, f"OPERLOG biometric payload leaked into {table}.{column[1]}")
+        attendance = "time=2026-09-05 19:20:00\tpin=506\teventaddr=1\tevent=0\tinoutstatus=0\tverifytype=1\tindex=93001"
+        status, response = self.bridge.handle(parse_adms_request(
+            "POST", "/iclock/cdata?SN=SIM-F09-ADMS&table=RTLOG", attendance
+        ))
+        self.assertEqual((status, response), (200, "OK:1"))
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT device_user_id,verification_type,processing_status FROM attendance_events"
+            ).fetchone()
+        self.assertEqual((row["device_user_id"], row["verification_type"], row["processing_status"]),
+                         ("506", "fingerprint", "stored"))
+
     def test_lan_source_ip_allowlist_is_enforced(self) -> None:
         protected_settings = replace(
             self.settings,

@@ -191,6 +191,12 @@ class GravityBiometricAdmsBridge:
                 return 200, "OK"
             if table == "TABLEDATA" and str(request.query.get("type") or "").casefold() == "registry":
                 return 200, "OK"
+            if table == "OPERLOG":
+                # F09 uploads USER/FP/FACE operation records after enrollment/user changes.
+                # ACK them so Security PUSH can advance, but deliberately do not persist
+                # user secrets, biometric templates, or photos in Gravity.
+                lines = [line for line in request.body.splitlines() if line.strip()]
+                return 200, f"OK:{len(lines)}"
             if table not in {"ATTLOG", "TRANSACTION", "RTLOG"}:
                 return 400, "unsupported table"
             lines = [line for line in request.body.splitlines() if line.strip()]
