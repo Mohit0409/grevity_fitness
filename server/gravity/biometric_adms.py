@@ -189,8 +189,19 @@ class GravityBiometricAdmsBridge:
             table = str(request.query.get("table") or "").upper()
             if table in {"OPTIONS", "RTSTATE"}:
                 return 200, "OK"
-            if table == "TABLEDATA" and str(request.query.get("type") or "").casefold() == "registry":
-                return 200, "OK"
+            if table == "TABLEDATA":
+                table_name = str(request.query.get("tablename") or "").casefold()
+                if str(request.query.get("type") or "").casefold() == "registry":
+                    return 200, "OK"
+                if table_name == "biodata":
+                    # Security PUSH 3.x automatically uploads unified templates as
+                    # table=tabledata&tablename=biodata. This is not the command-bound
+                    # type=BioData enrollment callback. ACK/discard it so an old template
+                    # cannot block the device PUSH queue; never persist template content.
+                    lines = [line for line in request.body.splitlines() if line.strip()]
+                    if len(lines) > 20:
+                        return 413, "too many automatic biodata records"
+                    return 200, f"biodata={len(lines)}"
             if table == "OPERLOG":
                 # F09 uploads USER/FP/FACE operation records after enrollment/user changes.
                 # ACK them so Security PUSH can advance, but deliberately do not persist
