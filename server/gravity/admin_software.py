@@ -912,9 +912,11 @@ class AdminSoftwareService:
                 "WHERE c.status!='deleted' AND c.person_type='member' AND m.status!='cancelled' "
                 "AND (?='' OR lower(COALESCE(c.display_name,'')) LIKE ? OR COALESCE(c.phone_e164,'') LIKE ? "
                 "OR lower(m.membership_number) LIKE ?) "
-                "GROUP BY m.id) "
-                "SELECT fee_rows.*,COALESCE(SUM(pending_paise) OVER (),0) AS total_pending_paise "
-                "FROM fee_rows WHERE (?='' OR (?='pending' AND pending_paise>0) OR (?='paid' AND pending_paise=0)) "
+                "GROUP BY m.id), collectible_rows AS ("
+                "SELECT fee_rows.*,CASE WHEN status IN ('active','expired') THEN pending_paise ELSE 0 END AS collectible_pending_paise "
+                "FROM fee_rows) "
+                "SELECT collectible_rows.*,COALESCE(SUM(collectible_pending_paise) OVER (),0) AS total_pending_paise "
+                "FROM collectible_rows WHERE (?='' OR (?='pending' AND collectible_pending_paise>0) OR (?='paid' AND pending_paise=0)) "
                 "ORDER BY pending_paise DESC,ends_at ASC,id LIMIT ?",
                 (needle, pattern, pattern, pattern, balance_filter, balance_filter, balance_filter,
                  _bounded_limit(limit, 300)),
@@ -1088,7 +1090,7 @@ class AdminSoftwareService:
                 "SELECT m.*,c.display_name,COALESCE(SUM(CASE WHEN p.status='recorded' THEN p.amount_paise ELSE 0 END),0) "
                 "AS recorded_paise FROM memberships m JOIN customers c ON c.id=m.customer_id "
                 "LEFT JOIN membership_payments p ON p.membership_id=m.id "
-                "WHERE c.status!='deleted' AND c.person_type='member' AND m.status!='cancelled' GROUP BY m.id"
+                "WHERE c.status!='deleted' AND c.person_type='member' AND m.status IN ('active','expired') GROUP BY m.id"
             ).fetchall()
             for row in pending_source_rows:
                 summary = self._payment_summary_from_recorded(row, int(row["recorded_paise"]))

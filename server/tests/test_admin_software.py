@@ -225,6 +225,58 @@ class AdminSoftwareServiceTests(unittest.TestCase):
         self.assertEqual(fees["pendingFeesTotalPaise"], 0)
         self.assertEqual(fees["rows"], [])
 
+    def test_pending_fees_exclude_scheduled_and_keep_expired_debt(self) -> None:
+        active = self.service.create_customer_bundle(
+            {
+                "displayName": "Active Due",
+                "phone": "+919800004001",
+                "planId": "plan-basic-monthly",
+                "amountPaidPaise": 30000,
+                "paymentMethod": "cash",
+            },
+            actor_admin_user_id="admin-1",
+        )
+        expired = self.service.create_customer_bundle(
+            {
+                "displayName": "Expired Due",
+                "phone": "+919800004002",
+                "planId": "plan-basic-monthly",
+                "startsAt": self.clock.value - 60 * 86400,
+                "amountPaidPaise": 20000,
+                "paymentMethod": "upi",
+            },
+            actor_admin_user_id="admin-1",
+        )
+        scheduled = self.service.create_customer_bundle(
+            {
+                "displayName": "Scheduled Due",
+                "phone": "+919800004003",
+                "planId": "plan-basic-monthly",
+                "startsAt": self.clock.value + 10 * 86400,
+                "amountPaidPaise": 0,
+                "paymentMethod": "cash",
+            },
+            actor_admin_user_id="admin-1",
+        )
+        self.assertEqual(active["membership"]["status"], "active")
+        self.assertEqual(expired["membership"]["status"], "expired")
+        self.assertEqual(scheduled["membership"]["status"], "scheduled")
+
+        expected_pending = active["paymentSummary"]["pendingPaise"] + expired["paymentSummary"]["pendingPaise"]
+        pending = self.service.fees(balance="pending")
+        self.assertEqual({row["customerName"] for row in pending["rows"]}, {"Active Due", "Expired Due"})
+        self.assertEqual(pending["pendingFeesTotalPaise"], expected_pending)
+
+        all_fees = self.service.fees(balance="")
+        self.assertEqual({row["customerName"] for row in all_fees["rows"]}, {"Active Due", "Expired Due", "Scheduled Due"})
+        self.assertEqual(all_fees["pendingFeesTotalPaise"], expected_pending)
+        scheduled_row = next(row for row in all_fees["rows"] if row["customerName"] == "Scheduled Due")
+        self.assertGreater(scheduled_row["membership"]["payment"]["pendingPaise"], 0)
+
+        dashboard = self.service.dashboard()
+        self.assertEqual(dashboard["stats"]["pendingFeesTotalPaise"], expected_pending)
+        self.assertEqual({row["customerName"] for row in dashboard["pendingFees"]}, {"Active Due", "Expired Due"})
+
     def test_renewal_preserves_history_and_suppresses_old_reminders(self) -> None:
         created = self.create_customer(paid=0)
         customer_id = created["customer"]["id"]
