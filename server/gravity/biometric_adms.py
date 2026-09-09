@@ -244,6 +244,16 @@ def _handler_factory(bridge: GravityBiometricAdmsBridge) -> type[BaseHTTPRequest
                 remote_ip=str(self.client_address[0]),
             )
             status, body = bridge.handle(request)
+            if request.method == "POST" or status != 200:
+                table = str(request.query.get("table") or "-").upper()
+                data_type = str(request.query.get("type") or "-").casefold()
+                serial = str(request.query.get("SN") or "-").strip()
+                print(
+                    "Gravity F09 ADMS trace "
+                    f"method={request.method} path={request.path} serial={serial} "
+                    f"table={table} type={data_type} status={status} bytes={len(raw)}",
+                    flush=True,
+                )
             session_id = ""
             serial = str(request.query.get("SN") or "").strip()
             if status == 200 and serial and (request.path in {"/iclock/registry", "/iclock/push"} or
