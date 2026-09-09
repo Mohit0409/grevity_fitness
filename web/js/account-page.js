@@ -1,3 +1,4 @@
+import { createReceiptButton } from './account-receipts.js?v=member-receipt-v1';
 const FIREBASE_SDK_VERSION = '12.18.0';
 const states = Array.from(document.querySelectorAll('.account-state'));
 const signedOutStatus = document.getElementById('signed-out-status');
@@ -10,6 +11,7 @@ let phoneConfirmation = null;
 let recaptchaVerifier = null;
 let authConfigEnabled = false;
 let authProviders = [];
+let currentAccountUser = null;
 let linkPhoneConfirmation = null;
 let linkRecaptchaVerifier = null;
 
@@ -186,6 +188,7 @@ function renderSecurity(user) {
 }
 
 function renderUser(user) {
+  currentAccountUser = user;
   showState('account-signed-in');
   renderSecurity(user);
   document.getElementById('member-heading').textContent = user.profileComplete ? 'Your member account' : 'Complete your profile';
@@ -218,6 +221,10 @@ function renderMembership(summary) {
   const upcomingWrap = document.getElementById('membership-upcoming');
   const historyWrap = document.getElementById('membership-history-wrap');
   const history = document.getElementById('membership-history');
+  const currentReceipt = document.getElementById('membership-current-receipt');
+  const upcomingReceipt = document.getElementById('membership-upcoming-receipt');
+  currentReceipt.replaceChildren();
+  upcomingReceipt.replaceChildren();
   loading.hidden = true;
   empty.hidden = Boolean(summary.current);
   currentWrap.hidden = !summary.current;
@@ -231,10 +238,14 @@ function renderMembership(summary) {
     document.getElementById('membership-days').textContent = String(summary.current.daysRemaining ?? 0);
     document.getElementById('membership-start').textContent = membershipDate(summary.current.startsAt);
     document.getElementById('membership-end').textContent = membershipDate(summary.current.endsAt);
+    const receipt = createReceiptButton(currentAccountUser, summary.current);
+    if (receipt) currentReceipt.appendChild(receipt);
   }
   if (summary.upcoming) {
     document.getElementById('membership-upcoming-plan').textContent = summary.upcoming.planName || 'Gravity membership';
     document.getElementById('membership-upcoming-date').textContent = `Starts ${membershipDate(summary.upcoming.startsAt)}`;
+    const receipt = createReceiptButton(currentAccountUser, summary.upcoming);
+    if (receipt) upcomingReceipt.appendChild(receipt);
   }
   for (const item of summary.history || []) {
     const row = document.createElement('div');
@@ -244,6 +255,8 @@ function renderMembership(summary) {
     const detail = document.createElement('span');
     detail.textContent = `${String(item.status || '').toUpperCase()} · ${membershipDate(item.startsAt)} – ${membershipDate(item.endsAt)}`;
     row.append(title, detail);
+    const receipt = createReceiptButton(currentAccountUser, item);
+    if (receipt) row.appendChild(receipt);
     history.appendChild(row);
   }
   historyWrap.hidden = !history.children.length;

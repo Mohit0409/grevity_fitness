@@ -327,9 +327,10 @@ class GravityRequestHandler(BaseHTTPRequestHandler):
             session, failure_status = self._require_session(request_id, send_body)
             if not session:
                 return failure_status
+            detail = self.server.admin_software_service.customer_detail(session.customer_id)
             self._json_response(
                 HTTPStatus.OK,
-                {"membership": self.server.membership_service.customer_summary(session.customer_id)},
+                {"membership": detail.get("membership", {"current": None, "upcoming": None, "history": [], "all": []})},
                 request_id=request_id,
                 send_body=send_body,
             )

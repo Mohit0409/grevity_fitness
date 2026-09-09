@@ -10,7 +10,7 @@
   <link rel="icon" href="/assets/icons/favicon-32.png" sizes="32x32" type="image/png"/>
   <link rel="apple-touch-icon" href="/assets/icons/apple-touch-icon.png" sizes="180x180"/>
   <link rel="stylesheet" href="/css/style.css?v=gravity2-rc2"/>
-  <link rel="stylesheet" href="/css/account.css?v=gravity2-rc3"/>
+  <link rel="stylesheet" href="/css/account.css?v=member-receipt-v1"/>
   <meta name="theme-color" content="#11130f"/>
   <link rel="manifest" href="/site.webmanifest"/>
 </head>
@@ -160,8 +160,9 @@
           <div id="membership-current" hidden>
             <div class="membership-primary"><div><span id="membership-status" class="membership-pill">ACTIVE</span><h4 id="membership-plan">—</h4><small id="membership-number">—</small></div><div class="membership-days"><strong id="membership-days">0</strong><span>days left</span></div></div>
             <div class="membership-dates"><span>Started <strong id="membership-start">—</strong></span><span>Valid until <strong id="membership-end">—</strong></span></div>
+            <div id="membership-current-receipt" class="account-form-actions membership-receipt-actions"></div>
           </div>
-          <div id="membership-upcoming" class="membership-upcoming" hidden><span>UPCOMING</span><strong id="membership-upcoming-plan">—</strong><small id="membership-upcoming-date">—</small></div>
+          <div id="membership-upcoming" class="membership-upcoming" hidden><span>UPCOMING</span><strong id="membership-upcoming-plan">—</strong><small id="membership-upcoming-date">—</small><div id="membership-upcoming-receipt" class="account-form-actions membership-receipt-actions"></div></div>
           <details id="membership-history-wrap" class="membership-history" hidden><summary>Membership history</summary><div id="membership-history"></div></details>
         </section>
         <section class="account-security-card" aria-labelledby="account-security-heading">
@@ -245,7 +246,7 @@
   </div>
 </main>
 
-<script src="/js/account-page.js?v=phase17" type="module"></script>
+<script src="/js/account-page.js?v=member-receipt-v1" type="module"></script>
 <script src="/js/account-notifications.js" defer></script>
 <script src="/js/account-payments.js" defer></script>
 <script src="/js/account-coaching.js" defer></script>
