@@ -576,6 +576,21 @@
       : 'Optional. Take a new photo or choose one from the gallery. Gravity resizes and compresses it before saving.';
   }
 
+  function syncEditPhotoSource(file, source) {
+    const camera = $('editCustomerPhotoCamera'); const gallery = $('editCustomerPhoto');
+    if (source === 'camera') gallery.value = ''; else camera.value = '';
+    $('editCustomerPhotoStatus').textContent = file
+      ? `${source === 'camera' ? 'Camera photo' : 'Gallery photo'} selected: ${file.name || 'image'}`
+      : 'Optional. Leave unchanged, take a new photo, or choose one from the gallery.';
+  }
+
+  function syncEditFingerChoice() {
+    const mode = $('editCustomerBiometricMode').value;
+    const field = $('editCustomerFingerField');
+    field.hidden = !mode || mode === 'face';
+    $('editCustomerFingerNo').disabled = !mode || mode === 'face';
+  }
+
   function syncFingerChoice() {
     const mode = $('newCustomerBiometricMode').value;
     const field = $('newCustomerFingerField');
@@ -681,16 +696,22 @@
   function openEdit() {
     if (!state.selected) return;
     state.opener = document.activeElement; $('editCustomerError').textContent = '';
+    $('editCustomerForm').reset();
     $('editCustomerName').value = state.selected.displayName || ''; $('editCustomerMobile').value = state.selected.phone || ''; $('editCustomerStatus').value = state.selected.status || 'active';
     const staff = isStaff();
     $('editPersonTitle').textContent = staff ? 'Edit staff' : 'Edit member';
     $('editStaffFields').hidden = !staff;
+    $('editMemberBiometricFields').hidden = staff || !hasPermission('biometric.manage');
+    $('editCustomerBiometricMode').value = '';
+    $('editCustomerFingerNo').value = '6';
+    syncEditFingerChoice();
+    $('editCustomerPhotoStatus').textContent = 'Optional. Leave unchanged, take a new photo, or choose one from the gallery.';
     $('editStaffDesignation').required = staff; $('editStaffJoined').required = staff;
     $('editStaffDesignation').value = state.selected.designation || 'other';
     $('editStaffJoined').value = state.selected.joinedAt ? localDateInput(new Date(Number(state.selected.joinedAt) * 1000)) : localDateInput();
     installDateBounds($('editStaffJoined'));
     $('editCustomerNote').value = state.selected.note || '';
-    $('editPersonHint').textContent = staff ? 'Portal login access is separate and is not changed here.' : 'Changing a member mobile number invalidates previous phone verification and active customer sessions.';
+    $('editPersonHint').textContent = staff ? 'Portal login access is separate and is not changed here.' : 'You can update details/photo and optionally start or resume F09 fingerprint or face setup.';
     $('editCustomerAccessAcknowledge').checked = false; updateEditAccessImpact();
     const dialog = $('editCustomerDialog'); if (!dialog.open) dialog.showModal(); $('editCustomerName').focus();
   }
@@ -699,10 +720,34 @@
     event.preventDefault(); if (!state.selected) return;
     const submit = $('submitEditCustomer'); $('editCustomerError').textContent = ''; setBusy(submit, true, 'Saving...');
     try {
+      const memberId = state.selected.id;
+      const staff = isStaff();
+      const photoFile = $('editCustomerPhotoCamera').files?.[0] || $('editCustomerPhoto').files?.[0] || null;
+      const photoBlob = photoFile ? await window.GravityReceiptAdmin.preparePhoto(photoFile) : null;
+      const biometricMode = !staff ? $('editCustomerBiometricMode').value : '';
       const body = { displayName: $('editCustomerName').value.trim(), phone: normalizePhoneInput($('editCustomerMobile').value), status: $('editCustomerStatus').value, note: $('editCustomerNote').value.trim() || null };
-      if (isStaff()) { body.designation = $('editStaffDesignation').value; body.joinedAt = dateToUnix($('editStaffJoined').value); }
-      await core().api(`/api/admin/customers/${encodeURIComponent(state.selected.id)}`, { method: 'PATCH', body });
-      $('editCustomerDialog').close(); core().flash('Person updated.'); await refreshSelected(); await refreshRelated();
+      if (staff) { body.designation = $('editStaffDesignation').value; body.joinedAt = dateToUnix($('editStaffJoined').value); }
+      await core().api(`/api/admin/customers/${encodeURIComponent(memberId)}`, { method: 'PATCH', body });
+      let photoSaved = true;
+      if (photoBlob) {
+        try { await window.GravityReceiptAdmin.uploadPhoto(memberId, photoBlob); }
+        catch (_) { photoSaved = false; }
+      }
+      let biometricStarted = false; let biometricError = '';
+      if (biometricMode && !staff && hasPermission('biometric.manage')) {
+        try {
+          const enrollmentBody = { mode: biometricMode };
+          if (biometricMode !== 'face') enrollmentBody.fingerNo = Number($('editCustomerFingerNo').value);
+          await core().api(`/api/admin/biometric/enrollment/${encodeURIComponent(memberId)}/start`, { method: 'POST', body: enrollmentBody });
+          biometricStarted = true;
+        } catch (error) { biometricError = errorText(error, 'edit'); }
+      }
+      $('editCustomerDialog').close();
+      if (biometricError) core().flash(`Person updated${photoBlob && photoSaved ? ' and profile photo saved' : ''}, but F09 setup did not start: ${biometricError}`, 'error');
+      else if (photoBlob && !photoSaved) core().flash(biometricStarted ? 'Person updated and F09 setup started, but the profile photo could not be saved.' : 'Person updated, but the profile photo could not be saved.', 'error');
+      else if (biometricStarted) core().flash(`Person updated. ${biometricModeLabel(biometricMode)} F09 setup started - follow the prompt on the F09.`);
+      else core().flash(photoBlob ? 'Person updated and profile photo saved.' : 'Person updated.');
+      await refreshSelected(); await refreshRelated();
     } catch (error) { $('editCustomerError').textContent = errorText(error, 'edit'); }
     finally { setBusy(submit, false); }
   }
@@ -790,6 +835,11 @@
   $('chooseNewCustomerPhoto').addEventListener('click', () => $('newCustomerPhoto').click());
   $('newCustomerPhotoCamera').addEventListener('change', () => syncPhotoSource($('newCustomerPhotoCamera').files?.[0] || null, 'camera'));
   $('newCustomerPhoto').addEventListener('change', () => syncPhotoSource($('newCustomerPhoto').files?.[0] || null, 'gallery'));
+  $('editCustomerBiometricMode').addEventListener('change', syncEditFingerChoice);
+  $('takeEditCustomerPhoto').addEventListener('click', () => $('editCustomerPhotoCamera').click());
+  $('chooseEditCustomerPhoto').addEventListener('click', () => $('editCustomerPhoto').click());
+  $('editCustomerPhotoCamera').addEventListener('change', () => syncEditPhotoSource($('editCustomerPhotoCamera').files?.[0] || null, 'camera'));
+  $('editCustomerPhoto').addEventListener('change', () => syncEditPhotoSource($('editCustomerPhoto').files?.[0] || null, 'gallery'));
   ['newCustomerPlan', 'newCustomerStart', 'newCustomerReceived'].forEach((id) => $(id).addEventListener('input', updateAddPreview));
   ['renewPlan', 'renewStart', 'renewReceived'].forEach((id) => $(id).addEventListener('input', updateRenewPreview));
   $('editCustomerMobile').addEventListener('input', updateEditAccessImpact); $('editCustomerStatus').addEventListener('change', updateEditAccessImpact);
