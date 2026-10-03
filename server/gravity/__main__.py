@@ -227,6 +227,13 @@ def main() -> int:
         return 2
 
     logger = logging.getLogger("gravity.server")
+    retired_commands = server.biometric_service.access_sync.retire_previous_runtime_commands()
+    if retired_commands["exhausted"]:
+        logger.warning(
+            "biometric_stale_runtime_commands_retired",
+            extra={"event_data": retired_commands},
+        )
+
     def stop_server(_signum: int, _frame: object) -> None:
         logger.info("shutdown_requested")
         Thread(target=server.shutdown, daemon=True).start()

@@ -1056,6 +1056,34 @@ class BiometricAccessSyncService:
                 "reconciliation": {"checked": reconciliation.checked, "commandsQueued": reconciliation.commands_queued,
                                    "openCommands": reconciliation.open_commands, "unmanagedReported": reconciliation.unmanaged_reported}}
 
+    def retire_previous_runtime_commands(self) -> dict[str, int]:
+        """Retire real-ADMS commands that cannot be safely acknowledged after restart."""
+        now = self._now()
+        exhausted = 0
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT c.*,d.connection_mode,d.device_serial FROM biometric_access_commands c "
+                "JOIN biometric_devices d ON d.id=c.device_id "
+                "WHERE c.state IN ('pending','delivered') AND d.connection_mode='adms' "
+                "AND COALESCE(d.device_serial,'') NOT LIKE 'SIM-%' ORDER BY c.created_at,c.rowid"
+            ).fetchall()
+            for row in rows:
+                previous_state = str(row["state"])
+                connection.execute(
+                    "UPDATE biometric_access_commands SET state='exhausted',completed_at=? WHERE id=? "
+                    "AND state IN ('pending','delivered')",
+                    (now, row["id"]),
+                )
+                self._audit(
+                    connection, str(row["device_id"]), "runtime_orphan_exhausted",
+                    device_user_id=str(row["device_user_id"]), command_id=str(row["id"]),
+                    detail={"previousState": previous_state, "startupRecovery": True},
+                )
+                exhausted += 1
+            connection.commit()
+        return {"exhausted": exhausted}
+
     def recover_commands(
         self,
         *,
