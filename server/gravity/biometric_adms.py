@@ -145,6 +145,9 @@ class GravityBiometricAdmsBridge:
         if request.path == "/iclock/push" and request.method == "POST":
             return 200, _security_push_config(serial, registered=False)
 
+        if request.path == "/iclock/ping" and request.method == "GET":
+            return 200, "OK"
+
         if request.path == "/iclock/getrequest" and request.method == "GET":
             if not self.service.access_sync.outbound_device_allowed(device):
                 return 200, "OK"
@@ -202,6 +205,12 @@ class GravityBiometricAdmsBridge:
                     if len(lines) > 20:
                         return 413, "too many automatic biodata records"
                     return 200, f"biodata={len(lines)}"
+                if table_name == "biophoto":
+                    # ACK/discard automatic face-photo uploads so the F09 PUSH queue can advance.
+                    lines = [line for line in request.body.splitlines() if line.strip()]
+                    if len(lines) > 20:
+                        return 413, "too many automatic biophoto records"
+                    return 200, f"biophoto={len(lines)}"
             if table == "OPERLOG":
                 # F09 uploads USER/FP/FACE operation records after enrollment/user changes.
                 # ACK them so Security PUSH can advance, but deliberately do not persist
