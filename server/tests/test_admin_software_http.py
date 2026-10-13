@@ -113,6 +113,40 @@ def customer_payload(phone="+919876543210", paid=30000):
 
 
 class AdminSoftwareHttpTests(unittest.TestCase):
+    def test_billing_period_reports_auth_and_permissions(self):
+        with running_server() as (server, base):
+            status, payload = request_json(base, "/api/admin/billing?period=monthly")
+            self.assertEqual((status, payload), (401, {"error": "admin_unauthenticated"}))
+            owner_issue, owner_headers = prepare_owner(server, base)
+            status, payload = request_json(
+                base, "/api/admin/billing?period=weekly&date=2026-10-13",
+                headers=owner_headers,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["startDate"], "2026-10-12")
+            self.assertEqual(payload["summary"]["collectedPaise"], 0)
+            status, payload = request_json(
+                base, "/api/admin/billing?period=invalid", headers=owner_headers,
+            )
+            self.assertEqual(status, 422)
+            status, payload = request_json(
+                base, "/api/admin/billing", method="POST", body={}, headers=owner_headers,
+            )
+            self.assertEqual(status, 405)
+            owner = server.admin_service.resolve_session(owner_issue.session_token)
+            trainer = server.admin_service.create_admin(
+                owner, "billingtrainer", "Gravity!Trainer123", "trainer"
+            )
+            trainer_issue = admin_issue(
+                server.admin_service, "billingtrainer", "Gravity!Trainer123", trainer.totp_secret
+            )
+            status, payload = request_json(
+                base, "/api/admin/billing", headers=admin_headers(server, trainer_issue, base)
+            )
+            self.assertEqual((status, payload), (403, {"error": "admin_forbidden"}))
+
+
+
     def test_password_only_admin_login_skips_second_factor(self):
         with running_server(require_second_factor=False) as (server, base):
             server.admin_service.bootstrap_owner("owner", "Gravity!Owner123")

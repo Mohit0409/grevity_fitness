@@ -16,6 +16,7 @@ from .biometric import (
     BiometricNotFound,
     BiometricValidationError,
 )
+from .billing_report import report as build_billing_report
 from .admin_software import (
     AdminSoftwareConflict,
     AdminSoftwareNotFound,
@@ -653,6 +654,23 @@ def _memberships(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     return _json(handler, HTTPStatus.OK, {"memberships": rows}, request_id, send_body)
 
 
+def _billing_report(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
+    session, failure = _authenticated(handler, request_id, send_body)
+    if session is None:
+        return failure or HTTPStatus.UNAUTHORIZED
+    handler.server.admin_service.require_permission(session, "payments.read")
+    params = parse_qs(urlsplit(handler.path).query)
+    data = build_billing_report(
+        handler.server.database,
+        period=params.get("period", ["monthly"])[0],
+        anchor=params.get("date", [None])[0],
+        offset=params.get("offset", ["0"])[0],
+        include_operations=hasattr(handler.server, "pool_service"),
+        timezone_name=getattr(handler.server.settings, "business_timezone", "Asia/Kolkata"),
+    )
+    return _json(handler, HTTPStatus.OK, data, request_id, send_body)
+
+
 def _payments(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     session, failure = _authenticated(handler, request_id, send_body)
     if session is None:
@@ -1232,6 +1250,10 @@ def handle_admin_request(handler: Any, path: str, request_id: str, send_body: bo
         if path == "/api/admin/memberships":
             if handler.command in {"GET", "HEAD"}:
                 return _memberships(handler, request_id, send_body)
+            return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
+        if path == "/api/admin/billing":
+            if handler.command in {"GET", "HEAD"}:
+                return _billing_report(handler, request_id, send_body)
             return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
         if path == "/api/admin/payments":
             if handler.command in {"GET", "HEAD"}:
