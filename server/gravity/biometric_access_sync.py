@@ -104,6 +104,39 @@ class BiometricAccessSyncService:
         serial = str(device["device_serial"] or "")
         return device["connection_mode"] == "adms" and serial.startswith("SIM-")
 
+    def _retire_stale_open_commands(
+        self, connection, device_id: str, *, device_user_id: str | None = None, stale_after_seconds: int = 120
+    ) -> int:
+        now = self._now()
+        sql = (
+            "SELECT * FROM biometric_access_commands WHERE device_id=? "
+            "AND state IN ('pending','delivered')"
+        )
+        args: list[object] = [device_id]
+        if device_user_id is not None:
+            sql += " AND device_user_id=?"
+            args.append(device_user_id)
+        rows = connection.execute(sql + " ORDER BY rowid", args).fetchall()
+        exhausted = 0
+        for row in rows:
+            anchor = int(row["delivered_at"] or row["created_at"] or 0)
+            if anchor <= 0 or now - anchor < stale_after_seconds:
+                continue
+            connection.execute(
+                "UPDATE biometric_access_commands SET state='exhausted',completed_at=? WHERE id=? "
+                "AND state IN ('pending','delivered')",
+                (now, row["id"]),
+            )
+            self._real_runtime_command_ids.discard(str(row["id"]))
+            self._operational_runtime_pins.discard(str(row["device_user_id"]))
+            self._audit(
+                connection, device_id, "stale_command_exhausted",
+                device_user_id=str(row["device_user_id"]), command_id=str(row["id"]),
+                detail={"previousState": str(row["state"]), "staleAfterSeconds": stale_after_seconds},
+            )
+            exhausted += 1
+        return exhausted
+
     def outbound_device_allowed(self, device, device_user_id: str | None = None) -> bool:
         if self._simulator_device(device):
             return True
@@ -132,8 +165,12 @@ class BiometricAccessSyncService:
             raise RuntimeError("Operational F09 access is restricted to the controlled F09")
         if str(device["status"]) != "online" or self._now() - int(device["last_seen_at"] or 0) >= 120:
             raise RuntimeError("Controlled F09 is not online and fresh")
-        if connection.execute("SELECT COUNT(*) FROM biometric_access_commands WHERE state IN ('pending','delivered')").fetchone()[0]:
-            raise RuntimeError("Operational F09 access requires zero open commands")
+        self._retire_stale_open_commands(connection, device_id, device_user_id=pin)
+        if connection.execute(
+            "SELECT COUNT(*) FROM biometric_access_commands WHERE device_id=? AND device_user_id=? "
+            "AND state IN ('pending','delivered')", (device_id, pin),
+        ).fetchone()[0]:
+            raise RuntimeError("An F09 access command is already pending for this member")
         self._operational_runtime_pins.add(pin)
 
     def queue_provision_user(self, device_id: str, person_id: str, pin: str, name: str, *, enrollment_mode: str = "both", finger_no: int = 0, actor_admin_user_id: str) -> str:
@@ -849,6 +886,13 @@ class BiometricAccessSyncService:
             connection.execute("BEGIN IMMEDIATE")
             device = self._device(connection, device_id)
             if not self.outbound_device_allowed(device):
+                connection.commit()
+                return []
+            self._retire_stale_open_commands(connection, device_id)
+            if connection.execute(
+                "SELECT 1 FROM biometric_access_commands WHERE device_id=? AND state='delivered' LIMIT 1",
+                (device_id,),
+            ).fetchone() is not None:
                 connection.commit()
                 return []
             self._queue_next_operational_lifecycle_delta(connection, device)
