@@ -249,9 +249,9 @@
   }
 
   async function showView(view) {
-    const allowed = new Set(['dashboard', 'attendance', 'enquiries', 'members', 'memberships', 'fees', 'billing', 'coaching', 'biometric', 'notifications', 'readiness', 'admins', 'deleteMembers', 'audit']);
+    const allowed = new Set(['dashboard', 'attendance', 'enquiries', 'dietplans', 'members', 'memberships', 'fees', 'billing', 'coaching', 'biometric', 'notifications', 'readiness', 'admins', 'deleteMembers', 'audit']);
     state.view = allowed.has(view) ? view : 'dashboard';
-    const titles = { dashboard: 'Home', attendance: 'Attendance', enquiries: 'Enquiries', members: 'People', memberships: 'Memberships', fees: 'Fees', billing: 'Billing', coaching: 'Coaching', biometric: 'Biometric Devices', notifications: 'Follow-ups', readiness: 'Readiness', admins: 'Team access', deleteMembers: 'Delete Member', audit: 'Audit trail' };
+    const titles = { dashboard: 'Home', attendance: 'Attendance', enquiries: 'Enquiries', dietplans: 'AI Diet Plans', members: 'People', memberships: 'Memberships', fees: 'Fees', billing: 'Billing', coaching: 'Coaching', biometric: 'Biometric Devices', notifications: 'Follow-ups', readiness: 'Readiness', admins: 'Team access', deleteMembers: 'Delete Member', audit: 'Audit trail' };
     document.querySelectorAll('.view').forEach((node) => { node.hidden = node.id !== `${state.view}View`; });
     document.querySelectorAll('nav [data-view]').forEach((node) => node.classList.toggle('active', node.dataset.view === state.view));
     $('viewTitle').textContent = titles[state.view];
@@ -262,6 +262,7 @@
     if (state.view === 'dashboard' && window.GravityAdminDashboard) await window.GravityAdminDashboard.renderWorkspace();
     if (state.view === 'attendance' && window.GravityBiometricAdmin) await window.GravityBiometricAdmin.renderAttendanceWorkspace();
     if (state.view === 'enquiries' && window.GravityEnquiryAdmin) await window.GravityEnquiryAdmin.renderWorkspace();
+    if (state.view === 'dietplans' && window.GravityDietPlanAdmin) await window.GravityDietPlanAdmin.renderWorkspace();
     if (state.view === 'members' && window.GravityCustomerAdmin) await window.GravityCustomerAdmin.renderWorkspace();
     if (state.view === 'memberships' && window.GravityMembershipAdmin) await window.GravityMembershipAdmin.renderWorkspace();
     if (state.view === 'fees' && window.GravityPaymentAdmin) await window.GravityPaymentAdmin.renderWorkspace();
@@ -289,6 +290,7 @@
     $('membershipsNav').hidden = !hasPermission('members.read');
     $('feesNav').hidden = !hasPermission('payments.read');
     $('billingNav').hidden = !hasPermission('payments.read');
+    $('dietPlansNav').hidden = !hasPermission('payments.read');
     $('notificationsNav').hidden = !hasPermission('notifications.manage');
     $('coachingNav').hidden = !(hasPermission('diet.manage') || hasPermission('progress.manage'));
     $('biometricNav').hidden = !hasPermission('attendance.view');
@@ -300,6 +302,7 @@
     window.GravityAdminDashboard?.setAdmin(admin);
     window.GravityCustomerAdmin?.setAdmin(admin);
     window.GravityEnquiryAdmin?.setAdmin(admin);
+    window.GravityDietPlanAdmin?.setAdmin(admin);
     window.GravityMembershipAdmin?.setAdmin(admin);
     window.GravityPaymentAdmin?.setAdmin(admin);
     window.GravityCoachingAdmin?.setAdmin(admin);

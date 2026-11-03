@@ -124,6 +124,11 @@ class Settings:
     biometric_adms_batch_outbound_enabled: bool
     biometric_adms_real_outbound_serials: tuple[str, ...]
     biometric_adms_real_outbound_pins: tuple[str, ...]
+    diet_plan_enabled: bool = False
+    anthropic_api_key: str = ""
+    diet_ai_model: str = "claude-opus-5-5"
+    diet_ai_effort: str = "low"
+    diet_public_site_url: str = ""
 
     @classmethod
     def load(
@@ -160,6 +165,15 @@ class Settings:
         razorpay_mode = values.get("RAZORPAY_MODE", "test").strip().lower() or "test"
         if razorpay_mode not in {"test", "live"}:
             raise ValueError("RAZORPAY_MODE must be test or live")
+        diet_ai_model = values.get("DIET_AI_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"
+        if not re.fullmatch(r"claude-[a-z0-9-]{3,60}", diet_ai_model):
+            raise ValueError("DIET_AI_MODEL must be a Claude model id")
+        diet_ai_effort = values.get("DIET_AI_EFFORT", "low").strip().lower() or "low"
+        if diet_ai_effort not in {"low", "medium", "high"}:
+            raise ValueError("DIET_AI_EFFORT must be low, medium or high")
+        diet_public_site_url = values.get("DIET_PUBLIC_SITE_URL", "").strip().rstrip("/")
+        if diet_public_site_url and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", diet_public_site_url):
+            raise ValueError("DIET_PUBLIC_SITE_URL must be an origin such as https://example.com")
         whatsapp_graph_version = values.get("WHATSAPP_GRAPH_VERSION", "v26.0").strip() or "v26.0"
         if not re.fullmatch(r"v\d+\.\d+", whatsapp_graph_version):
             raise ValueError("WHATSAPP_GRAPH_VERSION must look like v26.0")
@@ -317,6 +331,11 @@ class Settings:
             biometric_adms_batch_outbound_enabled=biometric_adms_batch_outbound_enabled,
             biometric_adms_real_outbound_serials=biometric_adms_real_outbound_serials,
             biometric_adms_real_outbound_pins=biometric_adms_real_outbound_pins,
+            diet_plan_enabled=_boolean(values.get("DIET_PLAN_ENABLED"), False),
+            anthropic_api_key=values.get("ANTHROPIC_API_KEY", "").strip(),
+            diet_ai_model=diet_ai_model,
+            diet_ai_effort=diet_ai_effort,
+            diet_public_site_url=diet_public_site_url,
         )
 
     @property

@@ -126,6 +126,8 @@ class PaymentService:
         self.membership_service = membership_service
         self.provider = provider or RazorpayProvider(settings)
         self.clock = clock or time.time
+        # Razorpay sends one webhook stream per account; diet plan orders are routed here.
+        self.diet_plan_service = None
 
     def _now(self) -> int:
         return int(self.clock())
@@ -515,6 +517,16 @@ class PaymentService:
             )
             return {"duplicate": False, "processed": False, "ignored": True}
         if intent is None:
+            diet = self.diet_plan_service
+            if diet is not None and order_id and diet.owns_provider_order(order_id):
+                result = diet.process_webhook(event_type, payment_entity, order_id, event_id)
+                self._record_webhook_event(
+                    event_id=event_id,
+                    event_type=event_type,
+                    payload_hash=payload_hash,
+                    intent_id=None,
+                )
+                return {"duplicate": False, **result}
             self._record_webhook_event(
                 event_id=event_id,
                 event_type=event_type,

@@ -45,6 +45,8 @@ from .enquiry import EnquiryService
 from .enquiry_http import handle_enquiry_request
 from .coaching_http import handle_coaching_request
 from .payment_http import handle_payment_request
+from .diet_plan import DietPlanService
+from .diet_plan_http import handle_diet_plan_request
 from .firebase_auth import (
     FirebaseAccountDisabled,
     FirebaseIdentityUnverified,
@@ -114,6 +116,7 @@ class GravityHTTPServer(ThreadingHTTPServer):
         biometric_service: BiometricService,
         readiness_service: ReadinessService,
         enquiry_service: EnquiryService,
+        diet_plan_service: DietPlanService | None = None,
     ) -> None:
         super().__init__(address, handler)
         self.settings = settings
@@ -128,6 +131,7 @@ class GravityHTTPServer(ThreadingHTTPServer):
         self.biometric_service = biometric_service
         self.readiness_service = readiness_service
         self.enquiry_service = enquiry_service
+        self.diet_plan_service = diet_plan_service
 
     def handle_error(self, request: object, client_address: object) -> None:
         error = sys.exc_info()[1]
@@ -242,6 +246,20 @@ class GravityRequestHandler(BaseHTTPRequestHandler):
                     return
                 if payment_status is not None:
                     status = payment_status
+                    return
+            if self.server.diet_plan_service is not None and (
+                path.startswith("/api/diet/")
+                or path == "/api/admin/diet-plans"
+                or path.startswith("/api/admin/diet-plans/")
+            ):
+                try:
+                    diet_status = handle_diet_plan_request(self, path, request_id, send_body)
+                except RequestError as error:
+                    status = error.status
+                    self._json_response(status, {"error": error.code}, request_id=request_id, send_body=send_body)
+                    return
+                if diet_status is not None:
+                    status = diet_status
                     return
             if path == "/api/me/coaching" or path.startswith("/api/admin/coaching"):
                 try:
@@ -999,6 +1017,15 @@ def create_server(
         admin_service,
         **({"clock": clock} if clock else {}),
     )
+    diet_plan_service = DietPlanService(
+        database,
+        configured,
+        admin_service,
+        **({"clock": clock} if clock else {}),
+    )
+    payment_service.diet_plan_service = diet_plan_service
+    diet_plan_service.purge_expired()
+    diet_plan_service.resume_pending()
     purged_enquiries = enquiry_service.purge_expired()
     if purged_enquiries:
         logging.getLogger("gravity.privacy").info(
@@ -1020,4 +1047,5 @@ def create_server(
         biometric_service,
         readiness_service,
         enquiry_service,
+        diet_plan_service,
     )

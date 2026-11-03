@@ -626,3 +626,21 @@ button:disabled { cursor: not-allowed; opacity: .52; filter: none; }
   .billing-periods { width: 100%; }
   .billing-periods button { flex: 1; }
 }
+
+/* AI diet plans */
+.diet-admin-status { margin-bottom: 14px; border-left: 4px solid var(--muted); }
+.diet-admin-status.is-live { border-left-color: var(--accent); }
+.diet-admin-status p { margin: 0; }
+.diet-admin-stats { margin-bottom: 14px; }
+.diet-admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.diet-admin-link { display: grid; gap: 8px; margin: 0 0 16px; }
+.diet-admin-link input { width: 100%; }
+.diet-admin-refund { display: grid; gap: 10px; margin: 0 0 18px; padding-top: 12px; border-top: 1px solid var(--border); }
+.diet-admin-refund h3, .diet-admin-refund p { margin: 0; }
+.diet-admin-events { margin: 0; padding-left: 18px; color: var(--muted); font-size: .82rem; }
+.diet-admin-events li + li { margin-top: 6px; }
+.diet-admin-test { margin-top: 14px; }
+.diet-admin-test summary { cursor: pointer; }
+.diet-admin-test-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 14px; align-items: end; }
+.diet-admin-test-form label { display: grid; gap: 6px; }
+#dietOrdersBody tr.clickable { cursor: pointer; }

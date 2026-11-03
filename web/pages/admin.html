@@ -6,7 +6,7 @@
 <title>Gravity Fitness Admin</title>
 <link rel="icon" href="/assets/icons/gravity-mark.svg" type="image/svg+xml">
 <link rel="icon" href="/assets/icons/favicon-32.png" sizes="32x32" type="image/png">
-<link rel="stylesheet" href="/css/admin.css?v=member-camera-finger-v1-billing-v1">
+<link rel="stylesheet" href="/css/admin.css?v=member-camera-finger-v1-billing-v1-ai-diet-v1">
 </head>
 <body>
 <main class="root">
@@ -29,11 +29,56 @@
 </section>
 <section class="app" id="app" hidden>
 <aside class="app-sidebar" id="appSidebar" aria-label="Admin navigation"><div class="sidebrand"><span class="mark small">GF</span><div><strong>Gravity Fitness</strong><small>Gym management</small></div><button class="icon-button sidebar-close" id="sidebarClose" type="button" aria-label="Close navigation">X</button></div>
-<nav class="primary-nav" aria-label="Primary"><p class="nav-label">Workspace</p><button data-view="dashboard" class="active"><span>Home</span></button><button data-view="attendance" id="attendanceNav"><span>Attendance</span></button><button data-view="members" id="membersNav"><span>People</span></button><button data-view="memberships" id="membershipsNav"><span>Memberships</span></button><button data-view="fees" id="feesNav"><span>Fees</span></button><button data-view="billing" id="billingNav"><span>Billing</span></button><button data-view="notifications" id="notificationsNav"><span>Follow-ups</span></button><details class="nav-more" id="advancedNav"><summary><span><strong>More tools</strong><small>Settings &amp; reports</small></span></summary><div class="advanced-links"><button data-view="enquiries" id="enquiriesNav">Enquiries</button><button data-view="biometric" id="biometricNav">Biometric Devices</button><button data-view="coaching" id="coachingNav">Coaching</button><button data-view="admins" id="adminsNav">Team access</button><button data-view="deleteMembers" id="deleteMembersNav">Delete Member</button><button data-view="audit" id="auditNav">Audit trail</button><button data-view="readiness" id="readinessNav" hidden>Readiness</button></div></details></nav>
+<nav class="primary-nav" aria-label="Primary"><p class="nav-label">Workspace</p><button data-view="dashboard" class="active"><span>Home</span></button><button data-view="attendance" id="attendanceNav"><span>Attendance</span></button><button data-view="members" id="membersNav"><span>People</span></button><button data-view="memberships" id="membershipsNav"><span>Memberships</span></button><button data-view="fees" id="feesNav"><span>Fees</span></button><button data-view="billing" id="billingNav"><span>Billing</span></button><button data-view="dietplans" id="dietPlansNav" hidden><span>AI Diet Plans</span></button><button data-view="notifications" id="notificationsNav"><span>Follow-ups</span></button><details class="nav-more" id="advancedNav"><summary><span><strong>More tools</strong><small>Settings &amp; reports</small></span></summary><div class="advanced-links"><button data-view="enquiries" id="enquiriesNav">Enquiries</button><button data-view="biometric" id="biometricNav">Biometric Devices</button><button data-view="coaching" id="coachingNav">Coaching</button><button data-view="admins" id="adminsNav">Team access</button><button data-view="deleteMembers" id="deleteMembersNav">Delete Member</button><button data-view="audit" id="auditNav">Audit trail</button><button data-view="readiness" id="readinessNav" hidden>Readiness</button></div></details></nav>
 <div class="asidefoot"><span id="adminIdentity"></span><button class="ghost" id="logout">Sign out</button></div></aside><button class="sidebar-backdrop" id="sidebarBackdrop" type="button" aria-label="Close navigation" tabindex="-1"></button>
 <section class="workspace"><header class="app-header"><button class="icon-button sidebar-open" id="sidebarOpen" type="button" aria-label="Open navigation" aria-controls="appSidebar" aria-expanded="false">Menu</button><div class="header-title"><p class="eyebrow">GYM OPERATIONS</p><h2 id="viewTitle">Home</h2></div><div class="header-actions"><span class="secure">SECURE</span><button id="headerRecordPayment" class="ghost" type="button" data-go-view="fees">Record Payment</button><button id="headerAddCustomer" class="primary-action" type="button">+ Add Person</button></div></header>
 <div id="flash" class="flash" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 <section id="dashboardView" class="view"><div class="software-stats" id="stats" aria-live="polite"></div><section class="panel dashboard-member-search" id="dashboardMemberSearchPanel" aria-busy="false"><div class="panelhead"><div><p class="section-kicker">QUICK MEMBER SEARCH</p><h3>Find a member</h3><p class="micro">Search all members by name, mobile number or membership number.</p></div></div><div class="dashboard-search-row"><label class="search-field" for="dashboardMemberSearch">Member search<input id="dashboardMemberSearch" type="search" placeholder="Name, mobile or membership #" autocomplete="off"></label><button id="dashboardMemberSearchClear" class="ghost compact-button" type="button" hidden>Clear</button></div><p id="dashboardMemberSearchStatus" class="directory-result-status" role="status" aria-live="polite">Type at least 2 characters to search all members.</p><div id="dashboardMemberSearchResults" class="dashboard-search-results"></div></section><div class="dashboard-grid"><section class="panel dashboard-span-2"><div class="panelhead"><div><p class="section-kicker">MEMBERSHIP ATTENTION</p><h3>Customers to contact</h3><p class="micro">Expired memberships and members expiring within 7 days.</p></div><button class="ghost compact-button" type="button" data-go-view="notifications">View all follow-ups</button></div><div class="tablewrap" tabindex="0" role="region" aria-label="Expiring memberships table"><table class="software-table"><thead><tr><th>Customer</th><th>Plan</th><th>Expiry</th><th>Status</th><th>Action</th></tr></thead><tbody id="dashboardExpiringBody"></tbody></table></div></section><section class="panel" id="dashboardFeesPanel"><div class="panelhead"><div><p class="section-kicker">COLLECTIONS</p><h3>Pending fees</h3></div><button class="ghost compact-button" type="button" data-go-view="fees">Open fees</button></div><div id="dashboardFeesState" class="activity-list"></div></section><section class="panel" id="dashboardPaymentsPanel"><div class="panelhead"><div><p class="section-kicker">RECENT</p><h3>Recent payments</h3></div></div><div id="recentPayments" class="activity-list"></div></section><section class="panel"><div class="panelhead"><div><p class="section-kicker">RECENT</p><h3>Recent customers</h3></div></div><div id="recentCustomers" class="activity-list"></div></section></div></section>
+<section id="dietplansView" class="view" hidden>
+<div class="panel diet-admin-status" id="dietAdminStatus" aria-live="polite"><p class="micro" id="dietAdminStatusText">Loading AI diet plan settings…</p></div>
+<div class="software-stats diet-admin-stats">
+<div class="software-stat"><span>PLANS SOLD</span><strong id="dietSold">—</strong></div>
+<div class="software-stat"><span>NET COLLECTED</span><strong id="dietNet">—</strong></div>
+<div class="software-stat"><span>READY</span><strong id="dietReady">—</strong></div>
+<div class="software-stat"><span>FAILED, NEED RETRY</span><strong id="dietFailed">—</strong></div>
+<div class="software-stat"><span>GENERATING</span><strong id="dietPending">—</strong></div>
+<div class="software-stat"><span>AWAITING PAYMENT</span><strong id="dietAwaiting">—</strong></div>
+<div class="software-stat"><span>AI COST TO DATE</span><strong id="dietAiCost">—</strong></div>
+<div class="software-stat"><span>OPEN REVIEW REQUESTS</span><strong id="dietReviewsCount">—</strong></div>
+</div>
+<p class="flash error" id="dietAlerts" hidden></p>
+<div class="lead-grid">
+<div class="panel" id="dietOrdersPanel" aria-busy="false"><div class="panelhead lead-head"><div><h3>AI diet plan orders</h3><p class="micro">₹100 plans bought on the website. Test plans are free and never counted as sales.</p></div><div class="diet-admin-actions"><button id="dietRefresh" class="ghost" type="button">Refresh</button><button id="dietReconcile" class="ghost" type="button">Check pending payments</button><button id="dietExport" class="ghost" type="button">Export CSV</button></div></div>
+<div class="lead-filters" aria-label="Diet plan filters"><label>Search<input id="dietSearch" type="search" placeholder="Reference, name, mobile or payment ID"></label><label>Status<select id="dietStatusFilter"><option value="">All statuses</option><option value="ready">Ready</option><option value="generation_failed">Failed, need retry</option><option value="generating">Generating</option><option value="paid">Paid, queued</option><option value="awaiting_payment">Awaiting payment</option><option value="payment_failed">Payment failed</option><option value="cancelled">Not started</option></select></label></div>
+<div class="tablewrap" tabindex="0" role="region" aria-label="AI diet plan orders table"><table class="lead-table"><thead><tr><th>Plan</th><th>Buyer</th><th>Status</th><th>Payment</th><th>Created</th></tr></thead><tbody id="dietOrdersBody"></tbody></table></div></div>
+<aside class="panel lead-detail" id="dietDetail" hidden aria-live="polite"><div class="panelhead"><div><p class="eyebrow">DIET PLAN</p><h3 id="dietDetailReference">Plan</h3></div><button id="dietCloseDetail" class="ghost" type="button">Close</button></div>
+<dl id="dietFacts"></dl>
+<div class="diet-admin-actions"><button id="dietRetry" type="button" hidden>Retry generation (free)</button><button id="dietPdf" class="ghost" type="button" hidden>Download PDF</button><button id="dietReissue" class="ghost" type="button" hidden>New private link</button></div>
+<div class="diet-admin-link" id="dietLinkBox" hidden><label>Private link for the buyer<input id="dietLinkInput" type="text" readonly></label><a class="button ghost" id="dietLinkWhatsapp" target="_blank" rel="noopener noreferrer">Send on WhatsApp</a><p class="micro">The buyer's old link stops working. Send this one only to the buyer's own number.</p></div>
+<form id="dietRefundForm" class="diet-admin-refund" hidden><h3>Refund</h3><p class="micro">Make the refund in the Razorpay dashboard first, then record it here.</p><label>Refund status<select id="dietRefundStatus"><option value="none">No refund</option><option value="requested">Refund requested</option><option value="refunded">Refunded</option></select></label><label>Razorpay refund ID<input id="dietRefundReference" type="text" maxlength="60" placeholder="rfnd_…"></label><button type="submit">Save refund status</button></form>
+<div id="dietInputs" hidden><h3>Buyer's answers</h3><dl id="dietInputFacts"></dl></div>
+<div><h3>History</h3><ol class="diet-admin-events" id="dietEvents"></ol></div>
+</aside>
+</div>
+<div class="panel" id="dietReviewsPanel" hidden><div class="panelhead"><div><h3>Professional review requests</h3><p class="micro">Buyers we did not charge because a medical, age or BMI answer needs a professional. Call them and suggest a registered dietitian.</p></div></div>
+<div class="tablewrap" tabindex="0" role="region" aria-label="Review requests table"><table class="lead-table"><thead><tr><th>Request</th><th>Contact</th><th>Why</th><th>Status</th><th>Received</th></tr></thead><tbody id="dietReviewsBody"></tbody></table></div></div>
+<details class="panel diet-admin-test" id="dietTestPanel" hidden><summary><strong>Create a free test plan</strong> <span class="micro">Owner only. Uses AI but takes no payment and is not counted as a sale.</span></summary>
+<form id="dietTestForm" class="diet-admin-test-form">
+<label>Name<input name="name" required maxlength="60" value="Test Member"></label>
+<label>Mobile<input name="phone" required inputmode="numeric" maxlength="10" placeholder="98765 43210"></label>
+<label>Age<input name="age" type="number" min="18" max="70" value="28" required></label>
+<label>Sex<select name="sex"><option value="male">Male</option><option value="female">Female</option><option value="unspecified">Prefer not to say</option></select></label>
+<label>Height (cm)<input name="heightCm" type="number" min="120" max="220" value="172" required></label>
+<label>Weight (kg)<input name="weightKg" type="number" min="30" max="250" value="74" required></label>
+<label>Goal<select name="goal"><option value="fat_loss">Fat loss</option><option value="muscle_gain">Muscle gain</option><option value="maintenance">Maintenance</option><option value="general_fitness">General fitness</option></select></label>
+<label>Activity<select name="activity"><option value="moderate">Moderate</option><option value="sedentary">Mostly sitting</option><option value="light">Light</option><option value="very_active">Very active</option></select></label>
+<label>Diet<select name="dietType"><option value="vegetarian">Vegetarian</option><option value="eggetarian">Eggetarian</option><option value="non_vegetarian">Non-vegetarian</option><option value="vegan">Vegan</option><option value="jain">Jain</option></select></label>
+<label>Meals a day<select name="mealsPerDay"><option value="5">5</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></label>
+<label>Budget<select name="budget"><option value="medium">₹150–250</option><option value="low">Under ₹150</option><option value="high">₹250–400</option><option value="flexible">₹400+</option></select></label>
+<label>Allergies<input name="allergies" maxlength="160" placeholder="optional"></label>
+<button type="submit">Generate test plan</button>
+</form></details>
+</section>
 <section id="enquiriesView" class="view" hidden>
 <div class="lead-grid">
 <div class="panel" id="enquiriesPanel" aria-busy="false"><div class="panelhead lead-head"><div><h3>Website enquiries</h3><p class="micro">Trial, membership, coaching and general requests received through the public site.</p></div><button id="refreshEnquiries" class="ghost" type="button">Refresh</button></div>
@@ -155,6 +200,7 @@
 <script src="/js/admin-receipts.js?v=receipt-auto-attach-v1" defer></script>
 <script src="/js/admin-customers.js?v=edit-biometric-photo-v1" defer></script>
 <script src="/js/admin-enquiries.js" defer></script>
+<script src="/js/admin-diet-plans.js?v=ai-diet-1" defer></script>
 <script src="/js/admin-memberships.js?v=owner-ux-access-v1" defer></script>
 <script src="/js/admin-payments.js?v=dashboard-scope-v3" defer></script>
 <script src="/js/admin-followups.js?v=owner-ux-access-v1" defer></script>
@@ -164,5 +210,5 @@
 <script src="/js/admin-biometric.js?v=attendance-push-stall-v1" defer></script>
 <script src="/js/admin-delete-members.js?v=delete-member-f09-v2" defer></script>
 <script src="/js/admin-billing.js?v=billing-report-v1" defer></script>
-<script src="/js/admin.js?v=delete-member-f09-v2-billing-v1" defer></script>
+<script src="/js/admin.js?v=delete-member-f09-v2-billing-v1-ai-diet-v1" defer></script>
 </body></html>
