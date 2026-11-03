@@ -385,30 +385,21 @@
     }
   }
 
-  async function createTest(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const payload = {
-      name: data.get('name'), phone: data.get('phone'), age: Number(data.get('age')), sex: data.get('sex'),
-      heightCm: Number(data.get('heightCm')), weightKg: Number(data.get('weightKg')), goal: data.get('goal'),
-      activity: data.get('activity'), dietType: data.get('dietType'), mealsPerDay: Number(data.get('mealsPerDay')),
-      budget: data.get('budget'), cuisine: 'mixed_indian', trainingTime: 'evening', allergies: data.get('allergies') || '',
-      avoidFoods: '', consent: true, health: { conditions: [] },
-    };
-    const button = form.querySelector('button[type="submit"]');
-    setBusy(button, true, 'Generating…');
+  // The website sends visitors from the free planner to the paid plan once it is on; staff keep the
+  // free planner through a signed pass. The tab opens first so the browser does not block it.
+  async function openPlanner() {
+    const tab = window.open('', '_blank');
     try {
-      const result = await api('/api/admin/diet-plans/test', { method: 'POST', body: payload });
-      flash(`Test plan ${result.order.reference} started. Open it from the list in a minute.`);
-      await refreshCurrent();
-      await openDetail(result.order.id);
-      showLink(result.accessToken, payload.phone, result.order.reference);
+      const { url } = await api('/api/admin/diet-plans/planner-pass', { method: 'POST' });
+      if (tab) {
+        tab.opener = null;
+        tab.location.href = url;
+      } else {
+        window.location.assign(url);
+      }
     } catch (error) {
-      const fields = error.payload?.fields;
-      flash(fields ? Object.values(fields)[0] : error.status === 503 ? 'AI generation is not configured yet.' : 'Test plan could not be created.', 'error');
-    } finally {
-      setBusy(button, false);
+      if (tab) tab.close();
+      flash('The free diet planner could not be opened. Please try again.', 'error');
     }
   }
 
@@ -427,14 +418,13 @@
   $('dietPdf').addEventListener('click', downloadPdf);
   $('dietReissue').addEventListener('click', reissue);
   $('dietRefundForm').addEventListener('submit', saveRefund);
-  $('dietTestForm').addEventListener('submit', createTest);
+  $('dietPlannerOpen').addEventListener('click', openPlanner);
 
   window.GravityDietPlanAdmin = {
     setAdmin(admin) {
       state.admin = admin;
       $('dietPlansNav').hidden = !hasPermission('payments.read');
       $('dietReconcile').hidden = !hasPermission('payments.record');
-      $('dietTestPanel').hidden = admin?.role !== 'owner';
     },
     async renderWorkspace() {
       await Promise.all([renderSummary(), renderList(), renderReviews()]);

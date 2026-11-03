@@ -28,7 +28,9 @@ from server.gravity.diet_nutrition import (
 from server.gravity.diet_pdf import Brand, render_plan_pdf
 from server.gravity.diet_plan import (
     LOGO_PATH,
+    PLANNER_PAGE_PATH,
     PRICE_PAISE,
+    STAFF_PASS_TTL_SECONDS,
     DietPlanConflict,
     DietPlanNotFound,
     DietPlanRateLimited,
@@ -570,8 +572,6 @@ class AdminTests(ServiceCase):
             self.service.admin_summary(coach)
         with self.assertRaises(AdminForbidden):
             self.service.admin_pdf(desk, order_id)
-        with self.assertRaises(AdminForbidden):
-            self.service.admin_create_test(desk, payload())
 
         csv_text = self.service.admin_export_csv(desk).decode("utf-8-sig")
         self.assertIn("pay_diet_0001", csv_text)
@@ -592,18 +592,42 @@ class AdminTests(ServiceCase):
             actions = {row[0] for row in connection.execute("SELECT action FROM admin_audit_log")}
         self.assertTrue({"diet_plan.refund_status", "diet_plan.reissue_link", "diet_plan.export"} <= actions)
 
-    def test_admin_retry_and_free_owner_test_plan_not_counted_as_revenue(self):
+    def test_admin_retry_is_free_and_owner_has_no_free_ai_plans(self):
         owner = self.owner()
         self.generator.failures = [DietAIError("ai_refusal", retryable=False)]
         started = self.order()
         self.pay(started)
         order_id = self.service.admin_list(owner)[0]["id"]
         self.assertEqual(self.service.admin_retry(owner, order_id)["status"], "ready")
-        test = self.service.admin_create_test(owner, payload(phone="9000000001"))
-        self.assertEqual(test["order"]["status"], "ready")
-        self.assertEqual(test["order"]["amountPaise"], 0)
         summary = self.service.admin_summary(owner)
-        self.assertEqual((summary["sold"], summary["grossPaise"], summary["testPlans"]), (1, 10_000, 1))
+        self.assertEqual((summary["sold"], summary["grossPaise"]), (1, 10_000))
+        self.assertFalse(hasattr(self.service, "admin_create_test"))
+
+    def test_staff_planner_pass_is_signed_expires_and_follows_the_account(self):
+        owner = self.owner()
+        trainer = self.admin.create_admin(owner, "coach", "Gravity!Coach123", "trainer")
+        coach = AdminSessionIdentity("coach", str(trainer.admin["id"]), "csrf", trainer.admin)
+        issued = self.service.admin_planner_pass(coach)
+        prefix = f"{self.service._site_url(PLANNER_PAGE_PATH)}#staff="
+        self.assertTrue(issued["url"].startswith(prefix))
+        token = issued["url"].removeprefix(prefix)
+        self.assertEqual(self.service.verify_planner_pass(token), issued["expiresAt"])
+
+        payload_part, signature = token.split(".")
+        for forged in (None, "", "garbage", f"{payload_part}.{signature[:-2]}xx", f"{payload_part[:-2]}AA.{signature}"):
+            with self.assertRaises(AdminForbidden):
+                self.service.verify_planner_pass(forged)
+
+        self.clock.value += STAFF_PASS_TTL_SECONDS
+        with self.assertRaises(AdminForbidden):
+            self.service.verify_planner_pass(token)
+        self.clock.value -= STAFF_PASS_TTL_SECONDS
+        self.admin.set_admin_status(owner, str(trainer.admin["id"]), "disabled", request_id="test")
+        with self.assertRaises(AdminForbidden):
+            self.service.verify_planner_pass(token)
+        with self.database.session() as connection:
+            actions = {row[0] for row in connection.execute("SELECT action FROM admin_audit_log")}
+        self.assertIn("diet_plan.planner_pass", actions)
 
     def test_review_requests_are_listed_for_diet_staff(self):
         owner = self.owner()
@@ -750,19 +774,36 @@ class HttpTests(unittest.TestCase):
             status, _, _ = exchange(base, "/api/payments/razorpay/webhook", method="POST", raw=raw, headers=bad)
             self.assertEqual(status, 400)
 
-    def test_plan_links_use_the_public_site(self):
-        with running_server(DIET_PUBLIC_SITE_URL="https://gravityfitnessnmh.com") as (server, _base):
-            owner = server.admin_service.bootstrap_owner("owner", "Gravity!Owner123")
-            from server.gravity.admin import AdminSessionIdentity
-            session = AdminSessionIdentity("s", str(owner.admin["id"]), "c", owner.admin)
-            summary = server.diet_plan_service.admin_summary(session)
-            self.assertEqual(summary["planPageUrl"], "https://gravityfitnessnmh.com/pages/ai-diet-plan.html")
-
     def test_admin_routes_require_a_session(self):
         with running_server() as (_server, base):
             for path in ("/api/admin/diet-plans", "/api/admin/diet-plans/summary", "/api/admin/diet-plans/export.csv"):
                 status, _, result = exchange(base, path)
                 self.assertEqual((status, result), (401, {"error": "admin_unauthenticated"}))
+            status, _, result = exchange(base, "/api/admin/diet-plans/planner-pass", method="POST", headers={"Origin": base})
+            self.assertEqual((status, result), (401, {"error": "admin_unauthenticated"}))
+            # The free owner test plan is gone: "test" is now just an order id, which only allows GET.
+            status, _, _ = exchange(base, "/api/admin/diet-plans/test", method="POST", body={}, headers={"Origin": base})
+            self.assertEqual(status, 405)
+
+    def test_plan_links_use_the_public_site(self):
+        with running_server(DIET_PUBLIC_SITE_URL="https://gravityfitnessnmh.com") as (server, _base):
+            owner = server.admin_service.bootstrap_owner("owner", "Gravity!Owner123")
+            session = AdminSessionIdentity("s", str(owner.admin["id"]), "c", owner.admin)
+            summary = server.diet_plan_service.admin_summary(session)
+            self.assertEqual(summary["planPageUrl"], "https://gravityfitnessnmh.com/pages/ai-diet-plan.html")
+            planner = server.diet_plan_service.admin_planner_pass(session)["url"]
+            self.assertTrue(planner.startswith("https://gravityfitnessnmh.com/pages/diet-planner.html#staff="))
+
+    def test_public_planner_pass_check(self):
+        with running_server() as (server, base):
+            owner = server.admin_service.bootstrap_owner("owner", "Gravity!Owner123")
+            session = AdminSessionIdentity("s", str(owner.admin["id"]), "c", owner.admin)
+            token = server.diet_plan_service.admin_planner_pass(session)["url"].split("#staff=", 1)[1]
+            status, _, result = exchange(base, "/api/diet/planner-pass", headers={"X-Staff-Pass": token})
+            self.assertEqual((status, result["valid"]), (200, True))
+            for headers in ({}, {"X-Staff-Pass": token + "x"}):
+                status, _, result = exchange(base, "/api/diet/planner-pass", headers=headers)
+                self.assertEqual((status, result), (403, {"error": "forbidden"}))
 
 
 if __name__ == "__main__":

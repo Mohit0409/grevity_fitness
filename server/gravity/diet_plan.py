@@ -54,6 +54,8 @@ BRAND_ACCENT = (0.722, 1.000, 0.173)
 BRAND_DARK = (0.035, 0.043, 0.059)
 LOGO_PATH = Path(__file__).resolve().parent / "brand" / "diet-logo.png"
 PLAN_PAGE_PATH = "/pages/ai-diet-plan.html"
+PLANNER_PAGE_PATH = "/pages/diet-planner.html"
+STAFF_PASS_TTL_SECONDS = 12 * 60 * 60
 CSRF_COOKIE = "gravity_diet_csrf"
 CSRF_TTL_SECONDS = 30 * 60
 PLAN_RETENTION_SECONDS = 365 * 24 * 60 * 60
@@ -200,6 +202,9 @@ class DietPlanService:
             return json.loads(self._fernet.decrypt(value.encode("ascii")).decode("utf-8"))
         except (InvalidToken, ValueError):
             return None
+
+    def _site_url(self, path: str) -> str:
+        return f"{(self.settings.diet_public_site_url or self.settings.app_base_url).rstrip('/')}{path}"
 
     @staticmethod
     def _b64(value: bytes) -> str:
@@ -860,7 +865,6 @@ class DietPlanService:
                 "FROM ai_diet_orders WHERE source='paid' AND status IN ('paid','generating','ready','generation_failed')"
             ).fetchone()
             cost = connection.execute("SELECT COALESCE(SUM(ai_cost_microusd),0) FROM ai_diet_orders").fetchone()[0]
-            tests = connection.execute("SELECT COUNT(*) FROM ai_diet_orders WHERE source='admin_test'").fetchone()[0]
             reviews = connection.execute("SELECT COUNT(*) FROM ai_diet_review_requests WHERE status='open'").fetchone()[0]
             alerts = connection.execute(
                 "SELECT COUNT(*) FROM ai_diet_events WHERE event_type='extra_payment_needs_refund'"
@@ -873,7 +877,7 @@ class DietPlanService:
             "aiModel": self.generator.model,
             "paymentMode": self.settings.razorpay_mode,
             "pricePaise": PRICE_PAISE,
-            "planPageUrl": f"{(self.settings.diet_public_site_url or self.settings.app_base_url).rstrip('/')}{PLAN_PAGE_PATH}",
+            "planPageUrl": self._site_url(PLAN_PAGE_PATH),
             "sold": int(money["sold"]),
             "grossPaise": int(money["gross"]),
             "refundedPaise": int(money["refunded"]),
@@ -883,7 +887,6 @@ class DietPlanService:
             "pending": counts.get("paid", 0) + counts.get("generating", 0),
             "awaitingPayment": counts.get("awaiting_payment", 0) + counts.get("payment_failed", 0),
             "aiCostMicrousd": int(cost),
-            "testPlans": int(tests),
             "openReviews": int(reviews),
             "extraPaymentAlerts": int(alerts),
         }
@@ -1031,38 +1034,36 @@ class DietPlanService:
         self._audit(session, "diet_plan.reconcile", "all", {"checked": len(rows), "recovered": recovered})
         return {"checked": len(rows), "recovered": recovered, "resumed": resumed}
 
-    def admin_create_test(self, session: AdminSessionIdentity, payload: Mapping[str, object]) -> dict[str, object]:
-        """Owner-only free generation for testing; never counted as revenue."""
-        if session.admin.get("role") != "owner":
-            raise AdminForbidden("Only the owner can create test plans")
-        if not self.generator.configured:
-            raise DietPlanUnavailable("AI generation is not configured")
-        snapshot = validate_input(payload)
-        if review_reasons(snapshot):
-            raise DietInputError({"health": "Test plans must use a profile without health flags"})
-        stored = {key: value for key, value in snapshot.items() if key not in {"name", "phone", "health"}}
-        token = self._b64(secrets.token_bytes(32))
-        now = self._now()
-        order_id = uuid4().hex
+    # ----- staff access to the free planner ------------------------------------------------
+    # Once the paid plan is on, the website forwards visitors from the free planner to it. Logged-in
+    # staff keep the free planner with a signed pass; the admin session lives on another origin.
+
+    def _planner_signature(self, payload: str) -> str:
+        return self._b64(hmac_new(self._key, f"diet-planner-pass\0{payload}".encode("ascii"), "sha256").digest())
+
+    def admin_planner_pass(self, session: AdminSessionIdentity) -> dict[str, object]:
+        expires = self._now() + STAFF_PASS_TTL_SECONDS
+        payload = self._b64(json.dumps({"aid": session.admin_user_id, "exp": expires}, sort_keys=True).encode("utf-8"))
+        self._audit(session, "diet_plan.planner_pass", "free_planner")
+        return {"url": f"{self._site_url(PLANNER_PAGE_PATH)}#staff={payload}.{self._planner_signature(payload)}", "expiresAt": expires}
+
+    def verify_planner_pass(self, value: str | None) -> int:
+        """Return the pass expiry, or refuse a pass that is forged, expired or belongs to a disabled account."""
+        try:
+            payload, signature = (value or "").split(".", 1)
+            if not compare_digest(signature, self._planner_signature(payload)):
+                raise ValueError("signature")
+            decoded = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            admin_id, expires = str(decoded["aid"]), int(decoded["exp"])
+        except (ValueError, TypeError, KeyError, UnicodeError) as error:
+            raise AdminForbidden("Invalid planner pass") from error
+        if expires <= self._now():
+            raise AdminForbidden("Planner pass expired")
         with self.database.session() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            reference = self._reference()
-            connection.execute(
-                "INSERT INTO ai_diet_orders(id,reference,access_token_hash,idempotency_hash,payload_fingerprint,source,status,"
-                "buyer_name,buyer_phone_e164,goal,diet_type,input_encrypted,targets_json,amount_paise,currency,paid_at,"
-                "created_by_admin_id,created_at,updated_at,retention_expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    order_id, reference, self._hash("access", token), self._hash("idempotency", uuid4().hex),
-                    self._fingerprint(snapshot), "admin_test", "paid", snapshot["name"], snapshot["phone"],
-                    snapshot["goal"], snapshot["dietType"], self._encrypt(stored), json.dumps(compute_targets(snapshot), sort_keys=True),
-                    0, CURRENCY, now, session.admin_user_id, now, now, now + PLAN_RETENTION_SECONDS,
-                ),
-            )
-            self._event(connection, order_id, f"created:{order_id}", "test_order_created", f"admin:{session.admin_user_id}")
-            connection.commit()
-        self._audit(session, "diet_plan.test_create", order_id)
-        self.start_generation(order_id)
-        return {"order": self._admin_row(self._admin_order(order_id)), "accessToken": token}
+            row = connection.execute("SELECT status FROM admin_users WHERE id=?", (admin_id,)).fetchone()
+        if not row or row["status"] != "active":
+            raise AdminForbidden("Planner pass account is not active")
+        return expires
 
     def admin_reviews(self, session: AdminSessionIdentity, *, status: str = "") -> list[dict[str, object]]:
         self._require(session, "diet.manage")

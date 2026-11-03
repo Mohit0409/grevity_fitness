@@ -48,7 +48,7 @@
 </div>
 <p class="flash error" id="dietAlerts" hidden></p>
 <div class="lead-grid">
-<div class="panel" id="dietOrdersPanel" aria-busy="false"><div class="panelhead lead-head"><div><h3>AI diet plan orders</h3><p class="micro">₹100 plans bought on the website. Test plans are free and never counted as sales.</p></div><div class="diet-admin-actions"><button id="dietRefresh" class="ghost" type="button">Refresh</button><button id="dietReconcile" class="ghost" type="button">Check pending payments</button><button id="dietExport" class="ghost" type="button">Export CSV</button></div></div>
+<div class="panel" id="dietOrdersPanel" aria-busy="false"><div class="panelhead lead-head"><div><h3>AI diet plan orders</h3><p class="micro">₹100 plans bought on the website. Everyone pays, owner included.</p></div><div class="diet-admin-actions"><button id="dietPlannerOpen" type="button">Open free diet planner</button><button id="dietRefresh" class="ghost" type="button">Refresh</button><button id="dietReconcile" class="ghost" type="button">Check pending payments</button><button id="dietExport" class="ghost" type="button">Export CSV</button></div></div>
 <div class="lead-filters" aria-label="Diet plan filters"><label>Search<input id="dietSearch" type="search" placeholder="Reference, name, mobile or payment ID"></label><label>Status<select id="dietStatusFilter"><option value="">All statuses</option><option value="ready">Ready</option><option value="generation_failed">Failed, need retry</option><option value="generating">Generating</option><option value="paid">Paid, queued</option><option value="awaiting_payment">Awaiting payment</option><option value="payment_failed">Payment failed</option><option value="cancelled">Not started</option></select></label></div>
 <div class="tablewrap" tabindex="0" role="region" aria-label="AI diet plan orders table"><table class="lead-table"><thead><tr><th>Plan</th><th>Buyer</th><th>Status</th><th>Payment</th><th>Created</th></tr></thead><tbody id="dietOrdersBody"></tbody></table></div></div>
 <aside class="panel lead-detail" id="dietDetail" hidden aria-live="polite"><div class="panelhead"><div><p class="eyebrow">DIET PLAN</p><h3 id="dietDetailReference">Plan</h3></div><button id="dietCloseDetail" class="ghost" type="button">Close</button></div>
@@ -62,22 +62,6 @@
 </div>
 <div class="panel" id="dietReviewsPanel" hidden><div class="panelhead"><div><h3>Professional review requests</h3><p class="micro">Buyers we did not charge because a medical, age or BMI answer needs a professional. Call them and suggest a registered dietitian.</p></div></div>
 <div class="tablewrap" tabindex="0" role="region" aria-label="Review requests table"><table class="lead-table"><thead><tr><th>Request</th><th>Contact</th><th>Why</th><th>Status</th><th>Received</th></tr></thead><tbody id="dietReviewsBody"></tbody></table></div></div>
-<details class="panel diet-admin-test" id="dietTestPanel" hidden><summary><strong>Create a free test plan</strong> <span class="micro">Owner only. Uses AI but takes no payment and is not counted as a sale.</span></summary>
-<form id="dietTestForm" class="diet-admin-test-form">
-<label>Name<input name="name" required maxlength="60" value="Test Member"></label>
-<label>Mobile<input name="phone" required inputmode="numeric" maxlength="10" placeholder="98765 43210"></label>
-<label>Age<input name="age" type="number" min="18" max="70" value="28" required></label>
-<label>Sex<select name="sex"><option value="male">Male</option><option value="female">Female</option><option value="unspecified">Prefer not to say</option></select></label>
-<label>Height (cm)<input name="heightCm" type="number" min="120" max="220" value="172" required></label>
-<label>Weight (kg)<input name="weightKg" type="number" min="30" max="250" value="74" required></label>
-<label>Goal<select name="goal"><option value="fat_loss">Fat loss</option><option value="muscle_gain">Muscle gain</option><option value="maintenance">Maintenance</option><option value="general_fitness">General fitness</option></select></label>
-<label>Activity<select name="activity"><option value="moderate">Moderate</option><option value="sedentary">Mostly sitting</option><option value="light">Light</option><option value="very_active">Very active</option></select></label>
-<label>Diet<select name="dietType"><option value="vegetarian">Vegetarian</option><option value="eggetarian">Eggetarian</option><option value="non_vegetarian">Non-vegetarian</option><option value="vegan">Vegan</option><option value="jain">Jain</option></select></label>
-<label>Meals a day<select name="mealsPerDay"><option value="5">5</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></label>
-<label>Budget<select name="budget"><option value="medium">₹150–250</option><option value="low">Under ₹150</option><option value="high">₹250–400</option><option value="flexible">₹400+</option></select></label>
-<label>Allergies<input name="allergies" maxlength="160" placeholder="optional"></label>
-<button type="submit">Generate test plan</button>
-</form></details>
 </section>
 <section id="enquiriesView" class="view" hidden>
 <div class="lead-grid">
@@ -200,7 +184,7 @@
 <script src="/js/admin-receipts.js?v=receipt-auto-attach-v1" defer></script>
 <script src="/js/admin-customers.js?v=edit-biometric-photo-v1" defer></script>
 <script src="/js/admin-enquiries.js" defer></script>
-<script src="/js/admin-diet-plans.js?v=ai-diet-1" defer></script>
+<script src="/js/admin-diet-plans.js?v=ai-diet-2" defer></script>
 <script src="/js/admin-memberships.js?v=owner-ux-access-v1" defer></script>
 <script src="/js/admin-payments.js?v=dashboard-scope-v3" defer></script>
 <script src="/js/admin-followups.js?v=owner-ux-access-v1" defer></script>

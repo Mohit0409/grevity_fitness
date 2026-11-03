@@ -639,8 +639,4 @@ button:disabled { cursor: not-allowed; opacity: .52; filter: none; }
 .diet-admin-refund h3, .diet-admin-refund p { margin: 0; }
 .diet-admin-events { margin: 0; padding-left: 18px; color: var(--muted); font-size: .82rem; }
 .diet-admin-events li + li { margin-top: 6px; }
-.diet-admin-test { margin-top: 14px; }
-.diet-admin-test summary { cursor: pointer; }
-.diet-admin-test-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-top: 14px; align-items: end; }
-.diet-admin-test-form label { display: grid; gap: 6px; }
 #dietOrdersBody tr.clickable { cursor: pointer; }

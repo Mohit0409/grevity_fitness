@@ -162,12 +162,12 @@ def _admin(handler: Any, parts: list[str], request_id: str, send_body: bool) -> 
         session = _admin_mutation(handler)
         handler._require_empty_body()
         return _json(handler, HTTPStatus.OK, {"result": service.admin_reconcile(session)}, request_id, send_body)
-    if len(parts) == 1 and head == "test":
+    if len(parts) == 1 and head == "planner-pass":
         if method != "POST":
             return handler._method_not_allowed({"POST"}, request_id, send_body)
         session = _admin_mutation(handler)
-        result = service.admin_create_test(session, handler._json_body(maximum=DIET_JSON_LIMIT))
-        return _json(handler, HTTPStatus.CREATED, result, request_id, send_body)
+        handler._require_empty_body()
+        return _json(handler, HTTPStatus.OK, service.admin_planner_pass(session), request_id, send_body)
     if head == "reviews":
         if len(parts) == 1:
             if method not in {"GET", "HEAD"}:
@@ -229,6 +229,11 @@ def handle_diet_plan_request(handler: Any, path: str, request_id: str, send_body
         if path == "/api/diet/token":
             if handler.command in {"GET", "HEAD"}:
                 return _token(handler, request_id, send_body)
+            return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
+        if path == "/api/diet/planner-pass":
+            if handler.command in {"GET", "HEAD"}:
+                expires = _service(handler).verify_planner_pass(_single_header(handler, "X-Staff-Pass"))
+                return _json(handler, HTTPStatus.OK, {"valid": True, "expiresAt": expires}, request_id, send_body)
             return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
         if path == "/api/diet/orders":
             if handler.command == "POST":
