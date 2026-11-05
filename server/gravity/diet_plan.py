@@ -29,7 +29,17 @@ from cryptography.fernet import Fernet, InvalidToken
 from .admin import AdminForbidden, AdminService, AdminSessionIdentity
 from .config import Settings
 from .database import Database
-from .diet_ai import AnthropicDietGenerator, DietAIError, DietPlanGenerator, build_request
+from .diet_ai import (
+    AnthropicDietGenerator,
+    AnthropicPlanTranslator,
+    DietAIError,
+    DietPlanGenerator,
+    PlanTranslator,
+    build_request,
+    map_plan_text,
+    plan_texts,
+    translation_problem,
+)
 from .diet_nutrition import (
     DIET_LABELS,
     GOAL_LABELS,
@@ -64,6 +74,8 @@ GENERATION_LEASE_SECONDS = 600
 MAX_AUTOMATIC_ATTEMPTS = 3
 MAX_BUYER_ATTEMPTS = 6
 RETRY_DELAY_SECONDS = 45
+TRANSLATION_LEASE_SECONDS = 15 * 60
+MAX_TRANSLATION_ATTEMPTS = 3
 PROVIDER_ID = re.compile(r"^[A-Za-z0-9_\-]{6,100}$")
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{40,64}$")
 IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{16,100}$")
@@ -166,6 +178,7 @@ class DietPlanService:
         *,
         gateway: RazorpayDietGateway | None = None,
         generator: DietPlanGenerator | None = None,
+        translator: PlanTranslator | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.database = database
@@ -174,6 +187,9 @@ class DietPlanService:
         self.gateway = gateway or RazorpayDietGateway(settings)
         self.generator: DietPlanGenerator = generator or AnthropicDietGenerator(
             settings.anthropic_api_key, settings.diet_ai_model, settings.diet_ai_effort
+        )
+        self.translator: PlanTranslator = translator or AnthropicPlanTranslator(
+            settings.anthropic_api_key, settings.diet_translate_model, "low"
         )
         self.clock = clock
         configured = settings.secret_key.encode("utf-8")
@@ -340,6 +356,7 @@ class DietPlanService:
             "canRetry": status == "generation_failed" and int(row["generation_attempts"]) < MAX_BUYER_ATTEMPTS,
             "message": FRIENDLY_ERRORS.get(error, "Generation hit a temporary problem. Please retry.") if status == "generation_failed" else None,
             "checkout": self._checkout(row, None),
+            "hindi": self._hindi_view(row),
         }
 
     # ----- ordering ---------------------------------------------------------------------
@@ -761,6 +778,138 @@ class DietPlanService:
             ).fetchall()
         return sum(1 for row in rows if self.start_generation(str(row["id"])))
 
+    # ----- Hindi version ------------------------------------------------------------------
+
+    def _translation(self, connection, order_id: str, language: str):
+        return connection.execute(
+            "SELECT * FROM ai_diet_translations WHERE order_id=? AND language=?", (order_id, language)
+        ).fetchone()
+
+    def _hindi_view(self, order) -> dict[str, object]:
+        if order["status"] != "ready" or order["plan_encrypted"] is None:
+            return {"status": "none", "canRequest": False, "plan": None}
+        with self.database.session() as connection:
+            row = self._translation(connection, str(order["id"]), "hi")
+        status = "none" if row is None else str(row["status"])
+        if status == "translating" and int(row["lease_until"] or 0) < self._now():
+            status = "failed"  # interrupted by a restart
+        plan = self._decrypt(row["plan_encrypted"]) if status == "ready" else None
+        if status == "ready" and not isinstance(plan, dict):
+            return {"status": "none", "canRequest": False, "plan": None}
+        attempts = int(row["attempts"]) if row is not None else 0
+        return {
+            "status": status,
+            "canRequest": status in {"none", "failed"} and attempts < MAX_TRANSLATION_ATTEMPTS and self.translator.configured,
+            "plan": plan,
+        }
+
+    def translate_hindi(self, token: str) -> dict[str, object]:
+        """Translate a ready plan into Hindi once; later requests return the saved version for free."""
+        row = self._row_by_token(token)
+        if row["status"] != "ready" or row["plan_encrypted"] is None:
+            raise DietPlanConflict("Plan is not ready")
+        order_id, now = str(row["id"]), self._now()
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._translation(connection, order_id, "hi")
+            started = current is not None and (
+                current["status"] == "ready"
+                or (current["status"] == "translating" and int(current["lease_until"] or 0) >= now)
+            )
+            attempt = (int(current["attempts"]) if current is not None else 0) + 1
+            if started:
+                connection.rollback()
+            elif attempt > MAX_TRANSLATION_ATTEMPTS:
+                raise DietPlanConflict("The Hindi version could not be made. The gym will help you.")
+            elif not self.translator.configured:
+                raise DietPlanUnavailable("Hindi version is not available")
+            else:
+                self._start_translation(connection, order_id, attempt, now)
+        if started:
+            return self.get(token)
+        if self.run_inline:
+            self._translate(order_id, "hi")
+        else:
+            threading.Thread(target=self._translate, args=(order_id, "hi"), name="diet-plan-translation", daemon=True).start()
+        return self.get(token)
+
+    def _start_translation(self, connection, order_id: str, attempt: int, now: int) -> None:
+        connection.execute(
+            "INSERT INTO ai_diet_translations(order_id,language,status,attempts,lease_until,created_at,updated_at) "
+            "VALUES (?,'hi','translating',?,?,?,?) ON CONFLICT(order_id,language) DO UPDATE SET status='translating',"
+            "attempts=excluded.attempts,lease_until=excluded.lease_until,last_error_code=NULL,updated_at=excluded.updated_at",
+            (order_id, attempt, now + TRANSLATION_LEASE_SECONDS, now, now),
+        )
+        self._event(connection, order_id, f"translation_started:{order_id}:hi:{attempt}", "translation_started", "buyer", {"language": "hi"})
+        connection.commit()
+
+    def _finish_translation(self, order_id: str, language: str, values: Mapping[str, object], event_type: str, detail: Mapping[str, object]) -> None:
+        assignments = ",".join(f"{column}=?" for column in values)
+        with self.database.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                f"UPDATE ai_diet_translations SET {assignments},lease_until=NULL,updated_at=? "
+                "WHERE order_id=? AND language=? AND status='translating'",
+                (*values.values(), self._now(), order_id, language),
+            )
+            attempt = self._translation(connection, order_id, language)
+            key = f"{event_type}:{order_id}:{language}:{attempt['attempts'] if attempt else 0}"
+            self._event(connection, order_id, key, event_type, "system", detail)
+            connection.commit()
+
+    def _translate(self, order_id: str, language: str) -> None:
+        usage = {"ai_model": self.translator.model, "ai_input_tokens": 0, "ai_output_tokens": 0, "ai_cost_microusd": 0}
+        try:
+            with self._slots:
+                with self.database.session() as connection:
+                    row = self._row(connection, order_id)
+                plan = self._decrypt(row["plan_encrypted"])
+                if not isinstance(plan, dict):
+                    raise DietAIError("plan_unreadable", retryable=False)
+                texts = plan_texts(plan)
+                pending = dict(enumerate(texts, start=1))
+                done: dict[int, str] = {}
+                feedback: list[str] | None = None
+                # Pieces that fail the checks are sent once more, alone, with the reasons.
+                for _ in range(2):
+                    result = self.translator.translate(pending, feedback)
+                    usage["ai_model"] = result["model"]
+                    usage["ai_input_tokens"] += int(result["inputTokens"])  # type: ignore[operator]
+                    usage["ai_output_tokens"] += int(result["outputTokens"])  # type: ignore[operator]
+                    usage["ai_cost_microusd"] += int(result["costMicrousd"] or 0)  # type: ignore[operator]
+                    feedback = []
+                    for key, source in pending.items():
+                        text = str(result["texts"].get(key, ""))  # type: ignore[union-attr]
+                        problem = translation_problem(source, text)
+                        if problem:
+                            feedback.append(f"id {key}: {problem}")
+                        else:
+                            done[key] = text
+                    pending = {key: source for key, source in pending.items() if key not in done}
+                    if not pending:
+                        break
+                if pending:
+                    raise DietAIError("translation_validation_failed", retryable=True)
+                hindi = {texts[key - 1]: text for key, text in done.items()}
+                translated = map_plan_text(plan, lambda value: hindi.get(value, value))
+            self._finish_translation(
+                order_id, language,
+                {"status": "ready", "plan_encrypted": self._encrypt(translated), "last_error_code": None, **usage},
+                "plan_translated",
+                {"language": language, "model": usage["ai_model"], "costMicrousd": usage["ai_cost_microusd"]},
+            )
+            return
+        except DietAIError as error:
+            code = error.code
+        except Exception:  # noqa: BLE001 - a failed translation must stay retryable
+            LOGGER.exception("diet_plan_translation_crashed", extra={"event_data": {"orderId": order_id}})
+            code = "internal_error"
+        self._finish_translation(
+            order_id, language, {"status": "failed", "last_error_code": code, **usage},
+            "translation_failed", {"language": language, "code": code},
+        )
+        LOGGER.warning("diet_plan_translation_failed", extra={"event_data": {"orderId": order_id, "code": code}})
+
     # ----- documents --------------------------------------------------------------------
 
     def _brand(self) -> Brand:
@@ -802,6 +951,10 @@ class DietPlanService:
                 "UPDATE ai_diet_orders SET input_encrypted='purged',plan_encrypted=NULL,updated_at=? "
                 "WHERE retention_expires_at<=? AND input_encrypted<>'purged'",
                 (now, now),
+            )
+            connection.execute(
+                "UPDATE ai_diet_translations SET plan_encrypted=NULL WHERE plan_encrypted IS NOT NULL "
+                "AND order_id IN (SELECT id FROM ai_diet_orders WHERE input_encrypted='purged')"
             )
             connection.execute("DELETE FROM ai_diet_review_requests WHERE retention_expires_at<=?", (now,))
             connection.execute(
@@ -864,7 +1017,10 @@ class DietPlanService:
                 "COALESCE(SUM(CASE WHEN refund_status='refunded' THEN amount_paise ELSE 0 END),0) AS refunded "
                 "FROM ai_diet_orders WHERE source='paid' AND status IN ('paid','generating','ready','generation_failed')"
             ).fetchone()
-            cost = connection.execute("SELECT COALESCE(SUM(ai_cost_microusd),0) FROM ai_diet_orders").fetchone()[0]
+            cost = connection.execute(
+                "SELECT (SELECT COALESCE(SUM(ai_cost_microusd),0) FROM ai_diet_orders)"
+                "+(SELECT COALESCE(SUM(ai_cost_microusd),0) FROM ai_diet_translations)"
+            ).fetchone()[0]
             reviews = connection.execute("SELECT COUNT(*) FROM ai_diet_review_requests WHERE status='open'").fetchone()[0]
             alerts = connection.execute(
                 "SELECT COUNT(*) FROM ai_diet_events WHERE event_type='extra_payment_needs_refund'"

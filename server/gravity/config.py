@@ -128,6 +128,7 @@ class Settings:
     anthropic_api_key: str = ""
     diet_ai_model: str = "claude-opus-5-5"
     diet_ai_effort: str = "low"
+    diet_translate_model: str = "claude-sonnet-5-5"
     diet_public_site_url: str = ""
 
     @classmethod
@@ -171,6 +172,9 @@ class Settings:
         diet_ai_effort = values.get("DIET_AI_EFFORT", "low").strip().lower() or "low"
         if diet_ai_effort not in {"low", "medium", "high"}:
             raise ValueError("DIET_AI_EFFORT must be low, medium or high")
+        diet_translate_model = values.get("DIET_TRANSLATE_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5"
+        if not re.fullmatch(r"claude-[a-z0-9-]{3,60}", diet_translate_model):
+            raise ValueError("DIET_TRANSLATE_MODEL must be a Claude model id")
         diet_public_site_url = values.get("DIET_PUBLIC_SITE_URL", "").strip().rstrip("/")
         if diet_public_site_url and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", diet_public_site_url):
             raise ValueError("DIET_PUBLIC_SITE_URL must be an origin such as https://example.com")
@@ -335,6 +339,7 @@ class Settings:
             anthropic_api_key=values.get("ANTHROPIC_API_KEY", "").strip(),
             diet_ai_model=diet_ai_model,
             diet_ai_effort=diet_ai_effort,
+            diet_translate_model=diet_translate_model,
             diet_public_site_url=diet_public_site_url,
         )
 

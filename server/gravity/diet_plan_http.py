@@ -106,7 +106,12 @@ def _buyer_action(handler: Any, action: str, request_id: str, send_body: bool) -
         )
     else:
         handler._require_empty_body()
-        order = {"failed": service.report_failure, "check-payment": service.check_payment, "retry": service.retry}[action](token)
+        order = {
+            "failed": service.report_failure,
+            "check-payment": service.check_payment,
+            "retry": service.retry,
+            "hindi": service.translate_hindi,
+        }[action](token)
     return _json(handler, HTTPStatus.OK, {"order": order}, request_id, send_body)
 
 
@@ -217,6 +222,7 @@ BUYER_ROUTES = {
     "/api/diet/order/failed": ("failed", {"POST"}),
     "/api/diet/order/check-payment": ("check-payment", {"POST"}),
     "/api/diet/order/retry": ("retry", {"POST"}),
+    "/api/diet/order/hindi": ("hindi", {"POST"}),
 }
 
 

@@ -4,6 +4,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import hmac
@@ -14,7 +15,14 @@ import unittest
 from server.gravity.admin import AdminForbidden, AdminService, AdminSessionIdentity
 from server.gravity.config import Settings
 from server.gravity.database import Database
-from server.gravity.diet_ai import AnthropicDietGenerator, DietAIError, build_request, cost_microusd
+from server.gravity.diet_ai import (
+    AnthropicDietGenerator,
+    AnthropicPlanTranslator,
+    DietAIError,
+    build_request,
+    cost_microusd,
+    translation_problem,
+)
 from server.gravity.diet_nutrition import (
     DietInputError,
     PlanValidationError,
@@ -28,6 +36,7 @@ from server.gravity.diet_nutrition import (
 from server.gravity.diet_pdf import Brand, render_plan_pdf
 from server.gravity.diet_plan import (
     LOGO_PATH,
+    MAX_TRANSLATION_ATTEMPTS,
     PLANNER_PAGE_PATH,
     PRICE_PAISE,
     STAFF_PASS_TTL_SECONDS,
@@ -135,6 +144,26 @@ class FakeGenerator:
                 raise failure
             return {"plan": plan_for(request, forbidden=True), "model": self.model, "inputTokens": 900, "outputTokens": 5000, "costMicrousd": 103600}
         return {"plan": plan_for(request), "model": self.model, "inputTokens": 900, "outputTokens": 5000, "costMicrousd": 103600}
+
+
+class FakeTranslator:
+    configured = True
+    model = "claude-sonnet-5-5"
+
+    def __init__(self):
+        self.calls = []
+        self.failures = []  # DietAIError instances, or "numbers" to answer one piece with Devanagari digits
+
+    def translate(self, pieces, feedback=None):
+        self.calls.append({"pieces": dict(pieces), "feedback": feedback})
+        texts = {key: f"\u0939\u093f\u0902\u0926\u0940 {value}" for key, value in pieces.items()}
+        if self.failures:
+            failure = self.failures.pop(0)
+            if isinstance(failure, DietAIError):
+                raise failure
+            key = next(key for key, value in pieces.items() if re.search(r"[0-9]", value))
+            texts[key] = "\u0915\u091a\u094d\u091a\u093e \u096c\u0966 \u0917\u094d\u0930\u093e\u092e"
+        return {"texts": texts, "model": self.model, "inputTokens": 1200, "outputTokens": 3000, "costMicrousd": 32400}
 
 
 def plan_for(request, *, forbidden=False, days=7):
@@ -269,6 +298,40 @@ class AiRequestTests(unittest.TestCase):
         self.assertEqual(cost_microusd("claude-haiku-5-5", 1_000, 5_000), 2_600)
         self.assertIsNone(cost_microusd("claude-unknown", 1, 1))
 
+    def test_translator_asks_sonnet_for_numbered_pieces_and_reads_the_answer(self):
+        answer = {
+            "model": "claude-sonnet-5-5",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": json.dumps({"items": [{"id": 1, "text": " \u0926\u0939\u0940 "}, {"id": "2", "text": "x"}]})}],
+            "usage": {"input_tokens": 1000, "output_tokens": 2000},
+        }
+        response = mock.MagicMock()
+        response.read.return_value = json.dumps(answer).encode("utf-8")
+        response.__enter__.return_value = response
+        with mock.patch("server.gravity.diet_ai.urlopen", return_value=response) as sent:
+            result = AnthropicPlanTranslator("key", "claude-sonnet-5-5", "low").translate({1: "Curd", 2: "Roti: 2"}, ["id 2: missing"])
+        request = sent.call_args.args[0]
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual((body["model"], body["fallbacks"], body["output_config"]["effort"]), ("claude-sonnet-5-5", "default", "low"))
+        self.assertEqual(body["output_config"]["format"]["type"], "json_schema")
+        self.assertIn('{"id": 2, "text": "Roti: 2"}', body["messages"][0]["content"])
+        self.assertIn("id 2: missing", body["messages"][0]["content"])
+        self.assertEqual(request.get_header("Anthropic-beta"), "server-side-fallback-2026-07-01")
+        self.assertEqual(result["texts"], {1: "\u0926\u0939\u0940"})  # an id that is not an integer is ignored
+        self.assertEqual(result["costMicrousd"], cost_microusd("claude-sonnet-5-5", 1000, 2000))
+        with self.assertRaises(DietAIError) as caught:
+            AnthropicPlanTranslator("", "claude-sonnet-5-5", "low").translate({1: "Curd"})
+        self.assertEqual(caught.exception.code, "ai_not_configured")
+
+    def test_translation_checks(self):
+        self.assertIsNone(translation_problem("Moong dal: 60 g raw", "\u092e\u0942\u0902\u0917 \u0926\u093e\u0932: 60 \u0917\u094d\u0930\u093e\u092e"))
+        self.assertIsNone(translation_problem("Rs 150-250 a day", "\u0930\u094b\u091c\u093c \u20b9150-250"))
+        self.assertIn("numbers", translation_problem("Moong dal: 60 g raw", "\u092e\u0942\u0902\u0917 \u096c\u0966 \u0917\u094d\u0930\u093e\u092e"))
+        self.assertIn("numbers", translation_problem("Rajma: 1.5 katori", "\u0930\u093e\u091c\u092e\u093e: 2 \u0915\u091f\u094b\u0930\u0940"))
+        self.assertEqual(translation_problem("Curd", "Curd"), "not written in Hindi")
+        self.assertEqual(translation_problem("Curd", " "), "missing")
+        self.assertEqual(translation_problem("Curd", "\u0926" * 80), "much longer than the English")
+
     def test_unconfigured_generator_refuses(self):
         with self.assertRaises(DietAIError) as caught:
             AnthropicDietGenerator("", "claude-opus-5-5", "low").generate({})
@@ -334,8 +397,10 @@ class ServiceCase(unittest.TestCase):
         self.admin = AdminService(self.database, self.settings, clock=self.clock)
         self.gateway = FakeGateway()
         self.generator = FakeGenerator()
+        self.translator = FakeTranslator()
         self.service = DietPlanService(
-            self.database, self.settings, self.admin, gateway=self.gateway, generator=self.generator, clock=self.clock
+            self.database, self.settings, self.admin, gateway=self.gateway, generator=self.generator,
+            translator=self.translator, clock=self.clock,
         )
         self.service.run_inline = True
         self.service.retry_delay = None
@@ -553,6 +618,90 @@ class OrderFlowTests(ServiceCase):
         self.assertEqual(tuple(row), ("pay_diet_0001", PRICE_PAISE))
 
 
+class HindiTests(ServiceCase):
+    HINDI = "\u0939\u093f\u0902\u0926\u0940 "
+
+    def ready_token(self):
+        started = self.order()
+        self.pay(started)
+        return started["accessToken"]
+
+    def test_hindi_version_is_made_once_and_kept_beside_the_english(self):
+        token = self.ready_token()
+        self.assertEqual(self.service.get(token)["hindi"], {"status": "none", "canRequest": True, "plan": None})
+        view = self.service.translate_hindi(token)
+        english, hindi = view["plan"], view["hindi"]["plan"]
+        self.assertEqual((view["hindi"]["status"], view["hindi"]["canRequest"]), ("ready", False))
+        self.assertEqual(hindi["summary"], self.HINDI + english["summary"])
+        meal_en, meal_hi = english["days"][0]["meals"][0], hindi["days"][0]["meals"][0]
+        self.assertEqual(meal_hi["items"][0], {"food": self.HINDI + "Moong dal", "quantity": self.HINDI + "60 g raw"})
+        self.assertEqual((meal_hi["slot"], meal_hi["kcal"], meal_hi["proteinG"]), (meal_en["slot"], meal_en["kcal"], meal_en["proteinG"]))
+        self.assertEqual([day["totalKcal"] for day in hindi["days"]], [day["totalKcal"] for day in english["days"]])
+        self.assertEqual(hindi["substitutions"][0]["use"], self.HINDI + "Soy chunks")
+        pieces = list(self.translator.calls[0]["pieces"].values())
+        self.assertEqual(len(pieces), len(set(pieces)))
+        self.assertIn("60 g raw", pieces)
+        self.assertFalse(any("Rahul" in piece or "98765" in piece for piece in pieces))
+        self.service.translate_hindi(token)
+        self.assertEqual(len(self.translator.calls), 1)
+        self.assertEqual(self.service.get(token)["hindi"]["plan"], hindi)
+        self.assertEqual(self.service.get(token)["plan"], english)
+        self.assertEqual(self.service.admin_summary(self.owner())["aiCostMicrousd"], 103600 + 32400)
+
+    def test_only_pieces_that_fail_the_checks_are_sent_again(self):
+        token = self.ready_token()
+        self.translator.failures.append("numbers")
+        view = self.service.translate_hindi(token)
+        self.assertEqual(view["hindi"]["status"], "ready")
+        self.assertEqual(len(self.translator.calls), 2)
+        retried = self.translator.calls[1]
+        self.assertEqual(len(retried["pieces"]), 1)
+        self.assertIn("numbers must stay", retried["feedback"][0])
+        self.assertNotIn("\u096c\u0966", json.dumps(view["hindi"]["plan"], ensure_ascii=False))
+
+    def test_failed_translation_can_be_retried_a_few_times(self):
+        token = self.ready_token()
+        for _ in range(MAX_TRANSLATION_ATTEMPTS):
+            self.translator.failures.append(DietAIError("ai_http_529", retryable=True))
+            view = self.service.translate_hindi(token)
+            self.assertEqual(view["hindi"]["status"], "failed")
+        self.assertFalse(view["hindi"]["canRequest"])
+        self.assertEqual(view["status"], "ready")
+        with self.assertRaises(DietPlanConflict):
+            self.service.translate_hindi(token)
+
+    def test_needs_a_ready_plan_and_a_restart_frees_a_stuck_translation(self):
+        started = self.order()
+        with self.assertRaises(DietPlanConflict):
+            self.service.translate_hindi(started["accessToken"])
+        self.pay(started)
+        token = started["accessToken"]
+        with self.database.session() as connection:
+            order_id = connection.execute("SELECT id FROM ai_diet_orders").fetchone()[0]
+            connection.execute(
+                "INSERT INTO ai_diet_translations(order_id,language,status,attempts,lease_until,created_at,updated_at) "
+                "VALUES (?,'hi','translating',1,?,?,?)",
+                (order_id, int(self.clock.value) + 60, int(self.clock.value), int(self.clock.value)),
+            )
+            connection.commit()
+        self.assertEqual(self.service.translate_hindi(token)["hindi"]["status"], "translating")
+        self.assertEqual(self.translator.calls, [])
+        self.clock.value += 61
+        self.assertEqual(self.service.get(token)["hindi"]["status"], "failed")
+        self.assertEqual(self.service.translate_hindi(token)["hindi"]["status"], "ready")
+        with self.database.session() as connection:
+            self.assertEqual(connection.execute("SELECT attempts FROM ai_diet_translations").fetchone()[0], 2)
+
+    def test_retention_also_removes_the_hindi_plan(self):
+        token = self.ready_token()
+        self.service.translate_hindi(token)
+        self.clock.value += 366 * 24 * 60 * 60
+        self.assertEqual(self.service.purge_expired(), 1)
+        self.assertEqual(self.service.get(token)["hindi"], {"status": "none", "canRequest": False, "plan": None})
+        with self.database.session() as connection:
+            self.assertIsNone(connection.execute("SELECT plan_encrypted FROM ai_diet_translations").fetchone()[0])
+
+
 class AdminTests(ServiceCase):
     def test_rbac_summary_export_refund_and_link_reissue(self):
         owner = self.owner()
@@ -675,6 +824,7 @@ def running_server(**environ):
         service.settings = server.settings
         service.gateway = FakeGateway()
         service.generator = FakeGenerator()
+        service.translator = FakeTranslator()
         service.run_inline = True
         service.retry_delay = None
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -731,6 +881,13 @@ class HttpTests(unittest.TestCase):
             self.assertTrue(pdf.startswith(b"%PDF"))
             status, _, _ = exchange(base, "/api/diet/order", headers={"X-Diet-Access": "y" * 43})
             self.assertEqual(status, 404)
+            status, _, result = exchange(base, "/api/diet/order/hindi", method="POST", headers={"Origin": base, "X-Diet-Access": token})
+            self.assertEqual((status, result), (403, {"error": "forbidden"}))
+            status, _, result = exchange(base, "/api/diet/order/hindi", method="POST", headers=access)
+            self.assertEqual((status, result["order"]["hindi"]["status"]), (200, "ready"))
+            self.assertEqual(len(result["order"]["hindi"]["plan"]["days"]), 7)
+            status, _, _ = exchange(base, "/api/diet/order/hindi", headers=access)
+            self.assertEqual(status, 405)
 
     def test_public_mutations_require_origin_and_csrf(self):
         with running_server() as (_server, base):
