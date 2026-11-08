@@ -71,6 +71,7 @@ STATIC_ROUTE_ALIASES = {
 }
 SENSITIVE_QUERY_KEYS = {"access_token", "code", "id_token", "session", "token"}
 MAX_REQUEST_BODY = 1_048_576
+BCA_REQUEST_BODY = 3 * 1024 * 1024
 MAX_PROFILE_BODY = 16_384
 AUTH_ROUTES: dict[str, set[str]] = {
     "/api/auth/config": {"GET", "HEAD"},
@@ -175,16 +176,44 @@ class GravityRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         self._dispatch(send_body=True)
 
+    def _diet_cross_origin(self) -> str | None:
+        """The paid diet page's own website (madebymj44.com) may call /api/diet/* from the browser."""
+        if not urlsplit(self.path).path.startswith("/api/diet/"):
+            return None
+        origins = self.headers.get_all("Origin", [])
+        if len(origins) != 1:
+            return None
+        origin = origins[0].strip().rstrip("/")
+        return origin if origin in self.server.settings.diet_allowed_origins else None
+
+    def do_OPTIONS(self) -> None:
+        origin = self._diet_cross_origin()
+        self._cors_origin = origin
+        if origin is None:
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._security_headers(uuid4().hex)
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Diet-CSRF-Token, X-Diet-Access, Idempotency-Key")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _dispatch(self, *, send_body: bool) -> None:
         started = perf_counter()
         request_id = uuid4().hex
         status: int | HTTPStatus = HTTPStatus.INTERNAL_SERVER_ERROR
+        self._cors_origin = self._diet_cross_origin()
         try:
             if self.command not in {"GET", "HEAD"}:
                 try:
                     declared_length = self._content_length()
-                    if declared_length > MAX_REQUEST_BODY:
-                        self._drain_body(min(declared_length, MAX_REQUEST_BODY + 1))
+                    limit = BCA_REQUEST_BODY if urlsplit(self.path).path == "/api/diet/bca/read" else MAX_REQUEST_BODY
+                    if declared_length > limit:
+                        self._drain_body(min(declared_length, limit + 1))
                         status = HTTPStatus.REQUEST_ENTITY_TOO_LARGE
                         self._json_response(
                             status,
@@ -955,6 +984,11 @@ class GravityRequestHandler(BaseHTTPRequestHandler):
 
     def _security_headers(self, request_id: str) -> None:
         self.send_header("X-Request-ID", request_id)
+        cors_origin = getattr(self, "_cors_origin", None)
+        if cors_origin:
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
+            self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
+            self.send_header("Vary", "Origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")

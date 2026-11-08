@@ -44,6 +44,7 @@ from .diet_ai import (
     translation_problem,
 )
 from .diet_nutrition import (
+    GYMS,
     BCA_DATE,
     BCA_FIELDS,
     DIET_LABELS,
@@ -74,6 +75,13 @@ REFERENCE_PREFIX = "GF-DP"
 BRAND_ACCENT = (0.722, 1.000, 0.173)
 BRAND_DARK = (0.035, 0.043, 0.059)
 LOGO_PATH = Path(__file__).resolve().parent / "brand" / "diet-logo.png"
+NFS_LOGO_PATH = Path(__file__).resolve().parent / "brand" / "diet-logo-nfs.png"
+# name, phone, accent, dark, logo, gym website (None = use the configured owner phone / Gravity values)
+GYM_BRANDS = {
+    "gravity": ("Gravity Fitness", None, (0.722, 1.000, 0.173), (0.035, 0.043, 0.059), LOGO_PATH, "https://gravityfitnessnmh.com"),
+    "nfs": ("Need For Strength", "+919179576844", (0.910, 0.380, 0.176), (0.102, 0.102, 0.102), NFS_LOGO_PATH, "https://nfsnmh.com"),
+    "mj44": ("MadeByMJ44", "", (0.827, 0.659, 0.361), (0.016, 0.035, 0.055), None, "https://madebymj44.com"),
+}
 PLAN_PAGE_PATH = "/pages/ai-diet-plan.html"
 PLANNER_PAGE_PATH = "/pages/diet-planner.html"
 STAFF_PASS_TTL_SECONDS = 12 * 60 * 60
@@ -232,6 +240,14 @@ class DietPlanService:
         except (InvalidToken, ValueError):
             return None
 
+    def _gym(self, gym: object) -> dict[str, object]:
+        key = str(gym) if gym in GYMS else "gravity"
+        name, phone, accent, dark, logo, website = GYM_BRANDS[key]
+        if phone is None:
+            phone = self.settings.owner_phone if key == "gravity" else ""
+        page = self.settings.diet_plan_page_url.rstrip("/") + ("" if key == "mj44" else f"/{key}")
+        return {"key": key, "name": name, "phone": phone, "accent": accent, "dark": dark, "logo": logo, "website": website, "page": page}
+
     def _site_url(self, path: str) -> str:
         return f"{(self.settings.diet_public_site_url or self.settings.app_base_url).rstrip('/')}{path}"
 
@@ -254,6 +270,7 @@ class DietPlanService:
             "bcaUpload": self.available and self.bca_reader.configured,
             "currency": CURRENCY,
             "businessName": self.settings.business_name,
+            "gyms": {key: {"name": self._gym(key)["name"], "phone": self._gym(key)["phone"], "website": self._gym(key)["website"]} for key in GYMS},
             "mode": self.settings.razorpay_mode,
         }
 
@@ -346,7 +363,7 @@ class DietPlanService:
             "orderId": row["provider_order_id"],
             "amountPaise": int(row["amount_paise"]),
             "currency": row["currency"],
-            "name": self.settings.business_name,
+            "name": self._gym(row["gym"])["name"],
             "description": f"Personalised AI diet plan ({PLAN_KINDS[str(row['plan_kind'])]['label'].lower()})",
             "prefill": {"name": row["buyer_name"], "contact": row["buyer_phone_e164"]},
         }
@@ -362,7 +379,12 @@ class DietPlanService:
         if status == "ready" or (status in {"generating", "generation_failed", "paid"} and int(row["weeks_done"] or 0) > 0):
             plan = self._stored_plan(row)
         error = str(row["last_error_code"] or "")
+        gym = self._gym(row["gym"])
         return {
+            "gym": gym["key"],
+            "gymName": gym["name"],
+            "gymPhone": gym["phone"],
+            "gymWebsite": gym["website"],
             "planKind": row["plan_kind"],
             "planLabel": PLAN_KINDS[str(row["plan_kind"])]["label"],
             "bcaUsed": bool(row["bca_used"]),
@@ -448,14 +470,14 @@ class DietPlanService:
             connection.execute(
                 "INSERT INTO ai_diet_orders(id,reference,access_token_hash,idempotency_hash,payload_fingerprint,source,status,"
                 "buyer_name,buyer_phone_e164,customer_id,goal,diet_type,input_encrypted,targets_json,amount_paise,currency,"
-                "provider,created_at,updated_at,retention_expires_at,plan_kind,bca_used) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "provider,created_at,updated_at,retention_expires_at,plan_kind,bca_used,gym) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     order_id, reference, self._hash("access", token), idempotency_hash, fingerprint, "paid", "cancelled",
                     snapshot["name"], snapshot["phone"], customer["id"] if customer else None, snapshot["goal"],
                     snapshot["dietType"], self._encrypt(stored), json.dumps(targets, sort_keys=True),
                     int(PLAN_KINDS[kind]["pricePaise"]), CURRENCY,  # type: ignore[arg-type]
-                    "razorpay", now, now, now + PLAN_RETENTION_SECONDS, kind, 1 if snapshot.get("bca") else 0,
+                    "razorpay", now, now, now + PLAN_RETENTION_SECONDS, kind, 1 if snapshot.get("bca") else 0, snapshot["gym"],
                 ),
             )
             self._event(connection, order_id, f"created:{order_id}", "order_created", "buyer")
@@ -510,10 +532,10 @@ class DietPlanService:
                 reference = self._reference().replace(REFERENCE_PREFIX, REFERENCE_PREFIX + "R")
                 connection.execute(
                     "INSERT INTO ai_diet_review_requests(id,reference,idempotency_hash,buyer_name,buyer_phone_e164,"
-                    "reasons_encrypted,status,created_at,updated_at,retention_expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "reasons_encrypted,status,created_at,updated_at,retention_expires_at,gym) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         uuid4().hex, reference, idempotency_hash, snapshot["name"], snapshot["phone"],
-                        self._encrypt(reasons), "open", now, now, now + REVIEW_RETENTION_SECONDS,
+                        self._encrypt(reasons), "open", now, now, now + REVIEW_RETENTION_SECONDS, snapshot.get("gym", "gravity"),
                     ),
                 )
             else:
@@ -522,7 +544,8 @@ class DietPlanService:
         return {
             "reference": reference,
             "reasons": [REVIEW_REASON_LABELS[reason] for reason in reasons],
-            "phone": self.settings.owner_phone,
+            "phone": self._gym(snapshot.get("gym"))["phone"] or self.settings.owner_phone,
+            "gymName": self._gym(snapshot.get("gym"))["name"],
         }
 
     def get(self, token: str) -> dict[str, object]:
@@ -1040,11 +1063,12 @@ class DietPlanService:
 
     # ----- documents --------------------------------------------------------------------
 
-    def _brand(self) -> Brand:
-        phone = self.settings.owner_phone
-        if re.fullmatch(r"\+91\d{10}", phone or ""):
+    def _brand(self, gym: object = "gravity") -> Brand:
+        details = self._gym(gym)
+        phone = str(details["phone"] or "")
+        if re.fullmatch(r"\+91\d{10}", phone):
             phone = f"+91 {phone[3:8]} {phone[8:]}"
-        return Brand(self.settings.business_name, phone, BRAND_ACCENT, BRAND_DARK, LOGO_PATH)
+        return Brand(str(details["name"]), phone, details["accent"], details["dark"], details["logo"])  # type: ignore[arg-type]
 
     def _pdf(self, row) -> tuple[str, bytes]:
         if row["status"] != "ready":
@@ -1054,7 +1078,7 @@ class DietPlanService:
         if plan is None:
             raise DietPlanNotFound("Plan is no longer stored")
         data = render_plan_pdf(
-            brand=self._brand(),
+            brand=self._brand(row["gym"]),
             reference=str(row["reference"]),
             buyer_name=str(row["buyer_name"]),
             generated_at=int(row["generated_at"]),
@@ -1062,7 +1086,7 @@ class DietPlanService:
             targets=json.loads(row["targets_json"]),
             plan=plan,
         )
-        slug = re.sub(r"[^A-Za-z0-9]+", "-", self.settings.business_name).strip("-") or "Gym"
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", str(self._gym(row["gym"])["name"])).strip("-") or "Gym"
         return f"{slug}-Diet-Plan-{row['reference']}.pdf", data
 
     def pdf(self, token: str) -> tuple[str, bytes]:
@@ -1120,6 +1144,8 @@ class DietPlanService:
             "planKind": row["plan_kind"],
             "bcaUsed": bool(row["bca_used"]),
             "weeksDone": int(row["weeks_done"] or 0),
+            "gym": row["gym"],
+            "gymName": GYM_BRANDS.get(str(row["gym"]), GYM_BRANDS["gravity"])[0],
             "providerOrderId": row["provider_order_id"],
             "providerPaymentId": row["provider_payment_id"],
             "paymentConfirmed": bool(row["payment_status_confirmed"]),
@@ -1178,7 +1204,7 @@ class DietPlanService:
             "soldWeekly": kinds.get("weekly", 0),
             "soldMonthly": kinds.get("monthly", 0),
             "bcaReads": int(bca_reads),
-            "planPageUrl": self._site_url(PLAN_PAGE_PATH),
+            "planPageUrl": self.settings.diet_plan_page_url,
             "sold": int(money["sold"]),
             "grossPaise": int(money["gross"]),
             "refundedPaise": int(money["refunded"]),

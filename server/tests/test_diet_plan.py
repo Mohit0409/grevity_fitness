@@ -1237,9 +1237,52 @@ class HttpTests(unittest.TestCase):
             owner = server.admin_service.bootstrap_owner("owner", "Gravity!Owner123")
             session = AdminSessionIdentity("s", str(owner.admin["id"]), "c", owner.admin)
             summary = server.diet_plan_service.admin_summary(session)
-            self.assertEqual(summary["planPageUrl"], "https://gravityfitnessnmh.com/pages/ai-diet-plan.html")
+            self.assertEqual(summary["planPageUrl"], "https://madebymj44.com/diet-plan")
             planner = server.diet_plan_service.admin_planner_pass(session)["url"]
             self.assertTrue(planner.startswith("https://gravityfitnessnmh.com/pages/diet-planner.html#staff="))
+
+    def test_madebymj44_page_can_use_the_api(self):
+        site = "https://madebymj44.com"
+        with running_server() as (server, base):
+            server.diet_plan_service.bca_reader = FakeBcaReader()
+            status, headers, _ = exchange(base, "/api/diet/orders", method="OPTIONS", headers={"Origin": site, "Access-Control-Request-Method": "POST"})
+            self.assertEqual((status, headers.get("Access-Control-Allow-Origin")), (204, site))
+            self.assertIn("X-Diet-CSRF-Token", headers.get("Access-Control-Allow-Headers"))
+            status, headers, _ = exchange(base, "/api/diet/orders", method="OPTIONS", headers={"Origin": "https://evil.example"})
+            self.assertEqual((status, headers.get("Access-Control-Allow-Origin")), (404, None))
+            status, headers, token = exchange(base, "/api/diet/token", headers={"Origin": site})
+            self.assertEqual(headers.get("Access-Control-Allow-Origin"), site)
+            cross = {"Origin": site, "X-Diet-CSRF-Token": token["csrfToken"]}
+            status, headers, created = exchange(base, "/api/diet/orders", method="POST", body=payload(gym="nfs", planKind="monthly"), headers=dict(cross, **{"Idempotency-Key": "mj44-cross-key-0001"}))
+            self.assertEqual((status, headers.get("Access-Control-Allow-Origin")), (201, site))
+            order = created["order"]
+            self.assertEqual((order["gym"], order["gymName"], order["checkout"]["name"], order["checkout"]["amountPaise"]), ("nfs", "Need For Strength", "Need For Strength", 20_000))
+            for bad in ({"Origin": site}, {"Origin": site, "X-Diet-CSRF-Token": "x.y"}, {"Origin": "https://evil.example", "X-Diet-CSRF-Token": token["csrfToken"]}):
+                status, _, result = exchange(base, "/api/diet/orders", method="POST", body=payload(), headers=dict(bad, **{"Idempotency-Key": "mj44-cross-key-0002"}))
+                self.assertEqual((status, result), (403, {"error": "forbidden"}))
+            status, _, result = exchange(base, "/api/diet/orders", method="POST", body=payload(gym="other"), headers=dict(cross, **{"Idempotency-Key": "mj44-cross-key-0003"}))
+            self.assertEqual((status, result["error"]), (422, "diet_validation"))
+            big = b"\xff\xd8\xff" + b"0" * 1_500_000
+            status, headers, result = exchange(base, "/api/diet/bca/read", method="POST", raw=big, headers=dict(cross, **{"Content-Type": "image/jpeg"}))
+            self.assertEqual((status, result["isReport"], headers.get("Access-Control-Allow-Origin")), (200, True, site))
+            access = dict(cross, **{"X-Diet-Access": created["accessToken"]})
+            status, headers, view = exchange(base, "/api/diet/order", headers=access)
+            self.assertEqual((status, view["order"]["gymPhone"]), (200, "+919179576844"))
+
+    def test_each_gym_brands_its_plans(self):
+        with running_server() as (server, base):
+            service = server.diet_plan_service
+            for gym, name in (("gravity", "Gravity-Fitness"), ("nfs", "Need-For-Strength"), ("mj44", "MadeByMJ44")):
+                started = service.start(payload(gym=gym), idempotency_key=f"brand-key-{gym}-00001", remote_addr="10.0.0.9")
+                order_id = started["order"]["checkout"]["orderId"]
+                service.gateway.pay(order_id, f"pay_brand_{gym}")
+                service.verify(started["accessToken"], order_id=order_id, payment_id=f"pay_brand_{gym}", signature=signature(order_id, f"pay_brand_{gym}"))
+                filename, data = service.pdf(started["accessToken"])
+                self.assertTrue(filename.startswith(f"{name}-Diet-Plan-"), filename)
+                self.assertTrue(data.startswith(b"%PDF"))
+                self.assertEqual(b"/Logo" in data, gym != "mj44")
+            with service.database.session() as connection:
+                self.assertEqual(sorted(row[0] for row in connection.execute("SELECT gym FROM ai_diet_orders")), ["gravity", "mj44", "nfs"])
 
     def test_public_planner_pass_check(self):
         with running_server() as (server, base):

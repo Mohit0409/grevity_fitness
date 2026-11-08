@@ -131,6 +131,8 @@ class Settings:
     diet_translate_model: str = "claude-sonnet-5-5"
     diet_bca_model: str = "claude-sonnet-5-5"
     diet_public_site_url: str = ""
+    diet_plan_page_url: str = "https://madebymj44.com/diet-plan"
+    diet_allowed_origins: tuple[str, ...] = ("https://madebymj44.com",)
 
     @classmethod
     def load(
@@ -180,6 +182,15 @@ class Settings:
         if not re.fullmatch(r"claude-[a-z0-9-]{3,60}", diet_bca_model):
             raise ValueError("DIET_BCA_MODEL must be a Claude model id")
         diet_public_site_url = values.get("DIET_PUBLIC_SITE_URL", "").strip().rstrip("/")
+        diet_plan_page_url = values.get("DIET_PLAN_PAGE_URL", "https://madebymj44.com/diet-plan").strip().rstrip("/")
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?", diet_plan_page_url):
+            raise ValueError("DIET_PLAN_PAGE_URL must be an https address such as https://example.com/diet-plan")
+        diet_allowed_origins = tuple(
+            origin.strip().rstrip("/") for origin in values.get("DIET_ALLOWED_ORIGINS", "https://madebymj44.com").split(",") if origin.strip()
+        )
+        for origin in diet_allowed_origins:
+            if not re.fullmatch(r"https://[A-Za-z0-9.-]+", origin):
+                raise ValueError("DIET_ALLOWED_ORIGINS must be https origins separated by commas")
         if diet_public_site_url and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", diet_public_site_url):
             raise ValueError("DIET_PUBLIC_SITE_URL must be an origin such as https://example.com")
         whatsapp_graph_version = values.get("WHATSAPP_GRAPH_VERSION", "v26.0").strip() or "v26.0"
@@ -346,6 +357,8 @@ class Settings:
             diet_translate_model=diet_translate_model,
             diet_bca_model=diet_bca_model,
             diet_public_site_url=diet_public_site_url,
+            diet_plan_page_url=diet_plan_page_url,
+            diet_allowed_origins=diet_allowed_origins,
         )
 
     @property

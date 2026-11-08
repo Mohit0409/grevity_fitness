@@ -85,6 +85,9 @@ REQUIRED_SLOTS = {
     6: ("breakfast", "mid_morning", "lunch", "evening_snack", "dinner"),
 }
 
+# Websites that send buyers to the paid page; the gym brands the plan, the checkout and the PDF.
+GYMS = ("gravity", "nfs", "mj44")
+
 # Plan lengths on sale. The price lives here so the order, the checkout and the page agree.
 PLAN_KINDS = {
     "weekly": {"weeks": 1, "pricePaise": 10_000, "label": "Weekly plan"},
@@ -266,7 +269,7 @@ def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
     allowed = {
         "name", "phone", "age", "sex", "heightCm", "weightKg", "activity", "goal", "targetWeightKg",
         "dietType", "allergies", "avoidFoods", "mealsPerDay", "budget", "cuisine", "trainingTime",
-        "health", "consent", "website", "planKind", "bca",
+        "health", "consent", "website", "planKind", "bca", "gym",
     }
     errors: dict[str, str] = {}
     unknown = sorted(set(payload) - allowed)
@@ -303,6 +306,10 @@ def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
         target = _number(payload, "targetWeightKg", errors, 30, 250, "target weight in kg")
     if payload.get("consent") is not True:
         errors["consent"] = "Please confirm you have read the health note"
+    gym = payload.get("gym", "gravity")
+    if gym not in GYMS:
+        errors["gym"] = "Unknown gym"
+        gym = "gravity"
     plan_kind = payload.get("planKind", "weekly")
     if plan_kind not in PLAN_KINDS:
         errors["planKind"] = "Choose the weekly or the monthly plan"
@@ -359,6 +366,7 @@ def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
         "health": {"conditions": sorted(set(conditions)), **flags},
         "planKind": plan_kind,
         "bca": bca,
+        "gym": gym,
     }
 
 

@@ -51,9 +51,15 @@ def _single_header(handler: Any, name: str) -> str:
 
 
 def _public_mutation(handler: Any) -> None:
+    header = _single_header(handler, "X-Diet-CSRF-Token")
+    if getattr(handler, "_cors_origin", None):
+        # The paid page's own website: its browser cannot send our cookie, so the signed,
+        # short-lived token in the header (fetched from /api/diet/token) is checked alone.
+        _service(handler).verify_csrf(header, header)
+        return
     if not handler._same_origin():
         raise DietPlanCsrfInvalid("Origin verification failed")
-    _service(handler).verify_csrf(_single_header(handler, "X-Diet-CSRF-Token"), handler._cookie_value(CSRF_COOKIE))
+    _service(handler).verify_csrf(header, handler._cookie_value(CSRF_COOKIE))
 
 
 def _token(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:

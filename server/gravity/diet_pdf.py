@@ -156,7 +156,7 @@ class _Document:
         self.ops: list[str] = []
         self.y = 0.0
         self.logo = None
-        if brand.logo_path and brand.logo_path.is_file():
+        if brand.logo_path is not None and brand.logo_path.is_file():
             try:
                 self.logo = _png(brand.logo_path)
             except (ValueError, zlib.error, struct.error):

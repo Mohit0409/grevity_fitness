@@ -214,6 +214,7 @@
     fact(facts, 'Mobile', order.buyerPhone);
     fact(facts, 'Matched member', order.customerId ? 'Yes (same mobile)' : 'No');
     fact(facts, 'Plan', `${order.planKind === 'monthly' ? 'Monthly (4 weeks)' : 'Weekly (7 days)'}${order.planKind === 'monthly' && order.status !== 'ready' ? ` · ${order.weeksDone || 0} of 4 weeks made` : ''}`);
+    fact(facts, 'Gym website', order.gymName || 'Gravity Fitness');
     fact(facts, 'BCA report', order.bcaUsed ? 'Yes, plan uses the body composition values' : 'No');
     fact(facts, 'Goal / diet', `${order.goal} · ${order.dietType}`);
     fact(facts, 'Amount', order.source === 'admin_test' ? 'Free test' : rupees(order.amountPaise));
@@ -313,11 +314,12 @@
   }
 
   function showLink(token, phone, reference) {
-    const base = state.summary?.planPageUrl || '';
-    const link = `${base}#plan=${token}`;
+    const root = (state.summary?.planPageUrl || '').replace(/\/$/, '');
+    const gym = state.current?.gym && state.current.gym !== 'mj44' ? `/${state.current.gym}` : '';
+    const link = `${root}${gym}#plan=${token}`;
     $('dietLinkInput').value = link;
     const digits = String(phone || '').replace(/\D/g, '');
-    const text = `Your ${document.title.split('|')[0].trim() || 'gym'} diet plan ${reference}: ${link}`;
+    const text = `Your ${state.current?.gymName || 'gym'} diet plan ${reference}: ${link}`;
     $('dietLinkWhatsapp').href = `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
     $('dietLinkBox').hidden = false;
   }
