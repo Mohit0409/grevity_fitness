@@ -148,9 +148,9 @@ WEEK_SCHEMA = _schema(False)
 
 BCA_PROMPT = """You read numbers from a photo or scan of a body composition analysis (BCA) report printed by a gym's body composition machine.
 
-Return the values exactly as printed on the report. Use null for anything that is not clearly printed; never guess or calculate. Ignore the normal ranges shown in brackets: return only the member's own measured value. Ignore any names, ID numbers, phone numbers and addresses, and never return them.
+Return the values exactly as printed on the report, one entry per field. Leave out any field that is not clearly printed; never guess or calculate. Ignore the normal ranges shown in brackets: return only the member's own measured value. Ignore any names, ID numbers, phone numbers and addresses, and never return them.
 
-Fields: weight (kg), body fat percentage (body fat rate), fat mass (kg), skeletal muscle (kg), muscle mass (kg), fat-free body weight (kg), visceral fat grade, basal metabolic rate (kcal), protein mass (kg), water weight or total body water (kg), bone mass (kg), subcutaneous fat (%), body age (years), body score (points), waist-hip ratio (WHR), recommended or target weight (kg), and the report date as YYYY-MM-DD.
+Fields: weight (kg), body fat percentage (body fat rate), fat mass (kg), skeletal muscle (kg), muscle mass (kg), fat-free body weight (kg), visceral fat grade, basal metabolic rate (kcal), protein mass (kg), water weight or total body water (kg), bone mass (kg), subcutaneous fat (%), body age (years), body score (points), waist-hip ratio (WHR), recommended or target weight (kg), and the report date as YYYY-MM-DD (an empty string if there is no date).
 
 Set isReport to false if the image is not a body composition report.
 
@@ -162,16 +162,38 @@ BCA_VALUE_KEYS = (
     "bodyAge", "bodyScore", "waistHipRatio", "recommendedWeightKg",
 )
 
+# A list of field/value pairs keeps the schema free of nullable fields (the API limits those).
 BCA_SCHEMA = {
     "type": "object",
     "properties": {
         "isReport": {"type": "boolean"},
-        **{key: {"type": ["number", "null"]} for key in BCA_VALUE_KEYS},
-        "measuredOn": {"type": ["string", "null"]},
+        "values": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"field": {"type": "string", "enum": list(BCA_VALUE_KEYS)}, "value": {"type": "number"}},
+                "required": ["field", "value"],
+                "additionalProperties": False,
+            },
+        },
+        "measuredOn": {"type": "string"},
     },
-    "required": ["isReport", *BCA_VALUE_KEYS, "measuredOn"],
+    "required": ["isReport", "values", "measuredOn"],
     "additionalProperties": False,
 }
+
+
+def flatten_bca(output: object) -> dict[str, object]:
+    """Turn the reader's field/value list into {"isReport", field: value, ..., "measuredOn"}."""
+    if not isinstance(output, dict):
+        return {"isReport": False}
+    flat: dict[str, object] = {"isReport": output.get("isReport") is True}
+    for entry in output.get("values") or []:
+        if isinstance(entry, dict) and entry.get("field") in BCA_VALUE_KEYS and entry["field"] not in flat:
+            flat[entry["field"]] = entry.get("value")
+    if isinstance(output.get("measuredOn"), str) and output["measuredOn"]:
+        flat["measuredOn"] = output["measuredOn"]
+    return flat
 
 TRANSLATE_PROMPT = """You translate one Indian gym member's diet plan into simple, everyday Hindi.
 
@@ -549,7 +571,7 @@ class AnthropicBcaReader:
         if not isinstance(output, dict):
             raise DietAIError("ai_invalid_json", retryable=True)
         return {
-            "values": output,
+            "values": flatten_bca(output),
             "model": served_by,
             "inputTokens": input_tokens,
             "outputTokens": output_tokens,

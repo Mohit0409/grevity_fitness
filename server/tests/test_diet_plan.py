@@ -413,6 +413,14 @@ class AiRequestTests(unittest.TestCase):
         self.assertNotIn("fallbacks", haiku)
         self.assertIn("Day 1 is missing Lunch", haiku["messages"][0]["content"])
 
+    def test_bca_schema_has_no_nullable_fields_and_is_flattened(self):
+        from server.gravity.diet_ai import BCA_SCHEMA, flatten_bca
+        self.assertNotIn("null", json.dumps(BCA_SCHEMA))
+        flat = flatten_bca({"isReport": True, "values": [{"field": "weightKg", "value": 84}, {"field": "bodyFatPercent", "value": 21.1}, {"field": "weightKg", "value": 1}, {"field": "name", "value": 3}], "measuredOn": "2026-11-04"})
+        self.assertEqual(flat, {"isReport": True, "weightKg": 84, "bodyFatPercent": 21.1, "measuredOn": "2026-11-04"})
+        self.assertEqual(flatten_bca({"isReport": True, "values": [], "measuredOn": ""}), {"isReport": True})
+        self.assertEqual(flatten_bca("x"), {"isReport": False})
+
     def test_cost_estimate(self):
         self.assertEqual(cost_microusd("claude-opus-5-5", 1_000, 5_000), 104_000)
         self.assertEqual(cost_microusd("claude-haiku-5-5", 1_000, 5_000), 2_600)
