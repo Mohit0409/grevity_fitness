@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from .admin import AdminCsrfInvalid, AdminForbidden, AdminSessionInvalid
 from .diet_nutrition import DietInputError
 from .diet_plan import (
+    BCA_IMAGE_MAX_BYTES,
     CSRF_COOKIE,
     DietPlanConflict,
     DietPlanCsrfInvalid,
@@ -85,6 +86,16 @@ def _create(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
     )
     status = HTTPStatus.OK if result.get("kind") == "review" or result.get("replayed") else HTTPStatus.CREATED
     return _json(handler, status, result, request_id, send_body)
+
+
+def _read_bca(handler: Any, request_id: str, send_body: bool) -> HTTPStatus:
+    _public_mutation(handler)
+    content_type = handler.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+    if content_type not in {"image/jpeg", "image/png"}:
+        raise DietInputError({"report": "Upload the report as a JPG or PNG image"})
+    image = handler._raw_body(maximum=BCA_IMAGE_MAX_BYTES)
+    result = _service(handler).read_bca(image, remote_addr=handler._client_ip())
+    return _json(handler, HTTPStatus.OK, result, request_id, send_body, headers=[("Cache-Control", "no-store")])
 
 
 def _buyer_action(handler: Any, action: str, request_id: str, send_body: bool) -> HTTPStatus:
@@ -241,6 +252,10 @@ def handle_diet_plan_request(handler: Any, path: str, request_id: str, send_body
                 expires = _service(handler).verify_planner_pass(_single_header(handler, "X-Staff-Pass"))
                 return _json(handler, HTTPStatus.OK, {"valid": True, "expiresAt": expires}, request_id, send_body)
             return handler._method_not_allowed({"GET", "HEAD"}, request_id, send_body)
+        if path == "/api/diet/bca/read":
+            if handler.command == "POST":
+                return _read_bca(handler, request_id, send_body)
+            return handler._method_not_allowed({"POST"}, request_id, send_body)
         if path == "/api/diet/orders":
             if handler.command == "POST":
                 return _create(handler, request_id, send_body)

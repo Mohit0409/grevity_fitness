@@ -102,7 +102,7 @@
       parts.push(`Payments: Razorpay ${summary.paymentMode} mode. AI model: ${summary.aiModel}. Price ${rupees(summary.pricePaise)}.`);
       $('dietAdminStatusText').textContent = parts.join(' ');
       $('dietAdminStatus').classList.toggle('is-live', summary.enabled);
-      $('dietSold').textContent = String(summary.sold);
+      $('dietSold').textContent = `${summary.sold}${summary.sold ? ` (${summary.soldWeekly || 0} weekly, ${summary.soldMonthly || 0} monthly)` : ''}`;
       $('dietNet').textContent = rupees(summary.netPaise);
       $('dietReady').textContent = String(summary.ready);
       $('dietFailed').textContent = String(summary.failed);
@@ -143,7 +143,7 @@
         const row = document.createElement('tr');
         row.tabIndex = 0;
         row.className = 'clickable';
-        const plan = cell(`${order.reference}${order.source === 'admin_test' ? ' (test)' : ''}`);
+        const plan = cell(`${order.reference}${order.source === 'admin_test' ? ' (test)' : ''} · ${order.planKind === 'monthly' ? 'Monthly' : 'Weekly'}${order.bcaUsed ? ' · BCA' : ''}`);
         const buyer = cell(`${order.buyerName} · ${order.buyerPhone}`);
         const status = cell(statusLabels[order.status] || order.status, `status-${order.status}`);
         const paymentText = order.source === 'admin_test'
@@ -213,6 +213,8 @@
     fact(facts, 'Buyer', order.buyerName);
     fact(facts, 'Mobile', order.buyerPhone);
     fact(facts, 'Matched member', order.customerId ? 'Yes (same mobile)' : 'No');
+    fact(facts, 'Plan', `${order.planKind === 'monthly' ? 'Monthly (4 weeks)' : 'Weekly (7 days)'}${order.planKind === 'monthly' && order.status !== 'ready' ? ` · ${order.weeksDone || 0} of 4 weeks made` : ''}`);
+    fact(facts, 'BCA report', order.bcaUsed ? 'Yes, plan uses the body composition values' : 'No');
     fact(facts, 'Goal / diet', `${order.goal} · ${order.dietType}`);
     fact(facts, 'Amount', order.source === 'admin_test' ? 'Free test' : rupees(order.amountPaise));
     fact(facts, 'Razorpay order', order.providerOrderId);

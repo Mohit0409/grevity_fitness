@@ -85,6 +85,33 @@ REQUIRED_SLOTS = {
     6: ("breakfast", "mid_morning", "lunch", "evening_snack", "dinner"),
 }
 
+# Plan lengths on sale. The price lives here so the order, the checkout and the page agree.
+PLAN_KINDS = {
+    "weekly": {"weeks": 1, "pricePaise": 10_000, "label": "Weekly plan"},
+    "monthly": {"weeks": 4, "pricePaise": 20_000, "label": "Monthly plan"},
+}
+
+# Values a buyer may bring from a body composition (BCA) report: (minimum, maximum, label).
+BCA_FIELDS = {
+    "weightKg": (30, 250, "weight"),
+    "bodyFatPercent": (3, 65, "body fat %"),
+    "fatMassKg": (1, 160, "fat mass"),
+    "skeletalMuscleKg": (5, 80, "skeletal muscle"),
+    "muscleMassKg": (15, 130, "muscle mass"),
+    "fatFreeMassKg": (20, 160, "fat-free mass"),
+    "visceralFatGrade": (1, 30, "visceral fat grade"),
+    "bmrKcal": (800, 3500, "BMR"),
+    "proteinKg": (2, 30, "protein mass"),
+    "waterKg": (10, 100, "body water"),
+    "boneMassKg": (1, 8, "bone mass"),
+    "subcutaneousFatPercent": (2, 60, "subcutaneous fat %"),
+    "bodyAge": (10, 100, "body age"),
+    "bodyScore": (20, 130, "body score"),
+    "waistHipRatio": (0.5, 1.5, "waist-hip ratio"),
+    "recommendedWeightKg": (30, 200, "recommended weight"),
+}
+BCA_DATE = re.compile(r"^20\d\d-\d\d-\d\d$")
+
 NAME_PATTERN = re.compile(r"^[A-Za-zऀ-ॿ][A-Za-zऀ-ॿ .'-]{1,59}$")
 FOOD_TEXT_PATTERN = re.compile(r"^[A-Za-z0-9ऀ-ॿ ,./()&'-]*$")
 
@@ -188,12 +215,55 @@ def _food_terms(value: object, key: str, errors: dict[str, str]) -> list[str]:
     return terms
 
 
+def clean_bca(value: object) -> tuple[dict[str, object] | None, str | None]:
+    """Check BCA report values; return (clean values, problem). Fat-free mass is derived when missing."""
+    if value in (None, {}):
+        return None, None
+    if not isinstance(value, Mapping):
+        return None, "Body composition values are invalid"
+    unknown = set(value) - set(BCA_FIELDS) - {"measuredOn"}
+    if unknown:
+        return None, "Body composition values are invalid"
+    clean: dict[str, object] = {}
+    for key, (minimum, maximum, label) in BCA_FIELDS.items():
+        raw = value.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            number = float(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None, f"Check the {label} from your report"
+        if isinstance(raw, bool) or number != number or not minimum <= number <= maximum:
+            return None, f"Check the {label} from your report"
+        clean[key] = round(number, 2 if key == "waistHipRatio" else 1)
+    measured = value.get("measuredOn")
+    if measured not in (None, ""):
+        if not isinstance(measured, str) or not BCA_DATE.fullmatch(measured):
+            return None, "Check the report date"
+        clean["measuredOn"] = measured
+    weight = clean.get("weightKg")
+    if weight is None or ("bodyFatPercent" not in clean and "fatMassKg" not in clean):
+        return None, "The report needs at least your weight and body fat"
+    if "bodyFatPercent" not in clean:
+        clean["bodyFatPercent"] = round(float(clean["fatMassKg"]) / float(weight) * 100, 1)  # type: ignore[arg-type]
+    if "fatMassKg" not in clean:
+        clean["fatMassKg"] = round(float(weight) * float(clean["bodyFatPercent"]) / 100, 1)  # type: ignore[arg-type]
+    if abs(float(clean["fatMassKg"]) / float(weight) * 100 - float(clean["bodyFatPercent"])) > 3:  # type: ignore[arg-type]
+        return None, "Fat mass and body fat % on the report do not match"
+    if "fatFreeMassKg" not in clean:
+        clean["fatFreeMassKg"] = round(float(weight) - float(clean["fatMassKg"]), 1)  # type: ignore[arg-type]
+    for key in ("skeletalMuscleKg", "muscleMassKg", "fatFreeMassKg"):
+        if key in clean and float(clean[key]) >= float(weight):  # type: ignore[arg-type]
+            return None, "Some report values are larger than your weight"
+    return clean, None
+
+
 def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
     """Return a clean snapshot of the buyer's answers or raise DietInputError."""
     allowed = {
         "name", "phone", "age", "sex", "heightCm", "weightKg", "activity", "goal", "targetWeightKg",
         "dietType", "allergies", "avoidFoods", "mealsPerDay", "budget", "cuisine", "trainingTime",
-        "health", "consent", "website",
+        "health", "consent", "website", "planKind", "bca",
     }
     errors: dict[str, str] = {}
     unknown = sorted(set(payload) - allowed)
@@ -230,6 +300,15 @@ def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
         target = _number(payload, "targetWeightKg", errors, 30, 250, "target weight in kg")
     if payload.get("consent") is not True:
         errors["consent"] = "Please confirm you have read the health note"
+    plan_kind = payload.get("planKind", "weekly")
+    if plan_kind not in PLAN_KINDS:
+        errors["planKind"] = "Choose the weekly or the monthly plan"
+        plan_kind = "weekly"
+    bca, bca_problem = clean_bca(payload.get("bca"))
+    if bca_problem:
+        errors["bca"] = bca_problem
+    elif bca is not None and weight and abs(float(bca["weightKg"]) - weight) > 5:  # type: ignore[arg-type]
+        errors["weightKg"] = "Your weight differs from your BCA report by more than 5 kg"
 
     health = payload.get("health") or {}
     if not isinstance(health, Mapping):
@@ -275,6 +354,8 @@ def validate_input(payload: Mapping[str, object]) -> dict[str, object]:
         "cuisine": cuisine,
         "trainingTime": training_time,
         "health": {"conditions": sorted(set(conditions)), **flags},
+        "planKind": plan_kind,
+        "bca": bca,
     }
 
 
@@ -313,20 +394,47 @@ def _round_to(value: float, step: int) -> int:
     return int(round(value / step) * step)
 
 
-def compute_targets(snapshot: Mapping[str, object]) -> dict[str, object]:
-    """Daily targets from the Mifflin-St Jeor equation with conservative goal adjustments."""
-    weight = float(snapshot["weightKg"])  # type: ignore[arg-type]
+# Body fat bands used to size the calorie deficit and to describe the report.
+BODY_FAT_BANDS = {
+    "male": ((15, "lean"), (20, "healthy"), (25, "above ideal"), (999, "high")),
+    "female": ((22, "lean"), (28, "healthy"), (32, "above ideal"), (999, "high")),
+    "unspecified": ((18, "lean"), (24, "healthy"), (29, "above ideal"), (999, "high")),
+}
+HEALTHY_BODY_FAT = {"male": 18.0, "female": 26.0, "unspecified": 22.0}
+WEEKLY_CHANGE_KG = {"fat_loss": -0.5, "muscle_gain": 0.25, "maintenance": 0.0, "general_fitness": 0.0}
+
+
+def body_fat_band(sex: str, percent: float) -> str:
+    for limit, label in BODY_FAT_BANDS.get(sex, BODY_FAT_BANDS["unspecified"]):
+        if percent < limit:
+            return label
+    return "high"
+
+
+def _daily_targets(snapshot: Mapping[str, object], weight: float, bca: Mapping[str, object] | None) -> dict[str, object]:
     height = float(snapshot["heightCm"])  # type: ignore[arg-type]
     age = int(snapshot["age"])  # type: ignore[arg-type]
-    sex = snapshot["sex"]
-    offset = {"male": 5, "female": -161}.get(str(sex), -78)
-    bmr = 10 * weight + 6.25 * height - 5 * age + offset
-    tdee = bmr * ACTIVITY_FACTORS[str(snapshot["activity"])]
+    sex = str(snapshot["sex"])
     goal = str(snapshot["goal"])
-    floor = {"male": 1500, "female": 1200}.get(str(sex), 1350)
+    offset = {"male": 5, "female": -161}.get(sex, -78)
+    lean = float(bca["fatFreeMassKg"]) if bca else None  # type: ignore[index, arg-type]
+    if lean is not None:
+        # Katch-McArdle uses measured lean mass, which is more accurate than height and weight alone.
+        bmr = 370 + 21.6 * lean
+        method = "Katch-McArdle (from your BCA lean mass)"
+    else:
+        bmr = 10 * weight + 6.25 * height - 5 * age + offset
+        method = "Mifflin-St Jeor"
+    tdee = bmr * ACTIVITY_FACTORS[str(snapshot["activity"])]
+    floor = {"male": 1500, "female": 1200}.get(sex, 1350)
+    band = body_fat_band(sex, float(bca["bodyFatPercent"])) if bca else None  # type: ignore[index, arg-type]
     if goal == "fat_loss":
-        calories = max(tdee * 0.8, bmr, floor)
-        adjustment = "about 20% below maintenance"
+        factor = {"high": 0.75, "above ideal": 0.8, "healthy": 0.82, "lean": 0.85}.get(band or "", 0.8)
+        calories = max(tdee * factor, bmr, floor)
+        adjustment = f"about {round((1 - factor) * 100)}% below maintenance"
+    elif goal == "muscle_gain" and band == "high":
+        calories = max(tdee, floor)
+        adjustment = "at maintenance, to build muscle while body fat comes down"
     elif goal == "muscle_gain":
         calories = tdee * 1.1
         adjustment = "about 10% above maintenance"
@@ -335,15 +443,21 @@ def compute_targets(snapshot: Mapping[str, object]) -> dict[str, object]:
         adjustment = "at maintenance"
     calories = _round_to(calories, 50)
     height_m = height / 100
-    reference_weight = min(weight, 25 * height_m * height_m) if bmi(snapshot) > 30 else weight
-    protein_per_kg = {"fat_loss": 1.8, "muscle_gain": 1.8, "maintenance": 1.4, "general_fitness": 1.2}[goal]
-    protein = min(protein_per_kg * reference_weight, 2.0 * reference_weight)
+    if lean is not None:
+        per_lean = {"fat_loss": 2.2, "muscle_gain": 2.2, "maintenance": 1.8, "general_fitness": 1.6}[goal]
+        protein = min(per_lean * lean, 2.0 * weight)
+    else:
+        reference_weight = min(weight, 25 * height_m * height_m) if weight / (height_m * height_m) > 30 else weight
+        protein_per_kg = {"fat_loss": 1.8, "muscle_gain": 1.8, "maintenance": 1.4, "general_fitness": 1.2}[goal]
+        protein = min(protein_per_kg * reference_weight, 2.0 * reference_weight)
+    visceral_high = bool(bca and float(bca.get("visceralFatGrade") or 0) >= 10)  # type: ignore[arg-type]
     fat = calories * 0.25 / 9
     carbs = max(0.0, (calories - protein * 4 - fat * 9) / 4)
     water = min(4.5, max(2.0, weight * 0.035))
+    fibre = calories / 1000 * 14 + (5 if visceral_high else 0)
     return {
-        "method": "Mifflin-St Jeor",
-        "bmi": round(bmi(snapshot), 1),
+        "method": method,
+        "bmi": round(weight / (height_m * height_m), 1),
         "bmr": int(round(bmr)),
         "maintenanceCalories": int(round(tdee)),
         "calories": calories,
@@ -351,9 +465,83 @@ def compute_targets(snapshot: Mapping[str, object]) -> dict[str, object]:
         "proteinG": int(round(protein)),
         "carbsG": int(round(carbs)),
         "fatG": int(round(fat)),
-        "fibreG": int(round(calories / 1000 * 14)),
+        "fibreG": int(round(fibre)),
         "waterLitres": round(water, 1),
     }
+
+
+def _analysis(snapshot: Mapping[str, object], bca: Mapping[str, object] | None) -> dict[str, object]:
+    """Plain numbers the plan page and PDF explain to the buyer. Deterministic, never from the AI."""
+    weight = float(snapshot["weightKg"])  # type: ignore[arg-type]
+    sex = str(snapshot["sex"])
+    goal = str(snapshot["goal"])
+    value = bmi(snapshot)
+    bmi_band = "below healthy" if value < 18.5 else "healthy" if value < 23 else "above healthy" if value < 27.5 else "high"
+    result: dict[str, object] = {
+        "bmi": round(value, 1),
+        "bmiBand": bmi_band,
+        "weeklyChangeKg": WEEKLY_CHANGE_KG[goal],
+        "targetWeightKg": snapshot.get("targetWeightKg"),
+        "hasBca": bca is not None,
+    }
+    target = snapshot.get("targetWeightKg")
+    rate = abs(WEEKLY_CHANGE_KG[goal])
+    if target is not None and rate:
+        result["weeksToTarget"] = int(-(-abs(weight - float(target)) // rate))  # type: ignore[arg-type]
+    if bca:
+        percent = float(bca["bodyFatPercent"])  # type: ignore[arg-type]
+        lean = float(bca["fatFreeMassKg"])  # type: ignore[arg-type]
+        healthy = HEALTHY_BODY_FAT.get(sex, 22.0)
+        result.update({
+            "bodyFatPercent": percent,
+            "bodyFatBand": body_fat_band(sex, percent),
+            "fatMassKg": bca["fatMassKg"],
+            "fatFreeMassKg": lean,
+            "skeletalMuscleKg": bca.get("skeletalMuscleKg"),
+            "visceralFatGrade": bca.get("visceralFatGrade"),
+            "visceralFatHigh": bool(float(bca.get("visceralFatGrade") or 0) >= 10),  # type: ignore[arg-type]
+            "machineBmrKcal": bca.get("bmrKcal"),
+            "bodyAge": bca.get("bodyAge"),
+            "measuredOn": bca.get("measuredOn"),
+            "healthyBodyFatPercent": healthy,
+            # Fat to lose to reach a healthy body fat while keeping today's lean mass.
+            "fatToLoseKg": round(max(0.0, weight - lean / (1 - healthy / 100)), 1),
+        })
+    return result
+
+
+def compute_targets(snapshot: Mapping[str, object]) -> dict[str, object]:
+    """Daily targets for week 1, an analysis block, and per-week targets for longer plans.
+
+    Without a BCA report the Mifflin-St Jeor equation is used; with one, lean mass sets the
+    BMR (Katch-McArdle), protein and the size of the deficit. Weeks 3 and 4 of a monthly plan
+    are recalculated for the weight expected by then, so the plan keeps pace with progress.
+    """
+    weight = float(snapshot["weightKg"])  # type: ignore[arg-type]
+    bca = snapshot.get("bca") if isinstance(snapshot.get("bca"), Mapping) else None
+    weeks_total = int(PLAN_KINDS[str(snapshot.get("planKind") or "weekly")]["weeks"])  # type: ignore[arg-type]
+    base = _daily_targets(snapshot, weight, bca)  # type: ignore[arg-type]
+    change = WEEKLY_CHANGE_KG[str(snapshot["goal"])]
+    weeks = []
+    for week in range(1, weeks_total + 1):
+        if week <= 2 or not change:
+            targets = base
+            projected = weight
+        else:
+            projected = round(weight + change * 2, 1)
+            adjusted = dict(bca) if bca else None
+            if adjusted:
+                lean = float(adjusted["fatFreeMassKg"])  # type: ignore[arg-type]
+                if change > 0:
+                    lean += change * 2 * 0.5  # about half of a lean gain is muscle
+                adjusted["fatFreeMassKg"] = round(lean, 1)
+            targets = _daily_targets(snapshot, projected, adjusted)
+        weeks.append({
+            "week": week,
+            "projectedWeightKg": projected,
+            **{key: targets[key] for key in ("calories", "proteinG", "carbsG", "fatG", "fibreG", "waterLitres")},
+        })
+    return {**base, "planKind": str(snapshot.get("planKind") or "weekly"), "weeks": weeks, "analysis": _analysis(snapshot, bca)}  # type: ignore[arg-type]
 
 
 def forbidden_terms(snapshot: Mapping[str, object]) -> tuple[str, ...]:
@@ -410,25 +598,57 @@ def _whole(value: object) -> int | None:
     return None
 
 
-def validate_plan(raw: object, snapshot: Mapping[str, object], targets: Mapping[str, object]) -> dict[str, object]:
-    """Check the AI's plan against the schema, the buyer's diet rules and the calorie target."""
+GROCERY_CATEGORIES = ("Grains and millets", "Pulses and legumes", "Dairy and eggs", "Meat and fish", "Vegetables", "Fruit", "Nuts and seeds", "Oils and spices", "Other")
+
+
+def _option(raw: object) -> dict[str, object] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    items = []
+    for item in (raw.get("items") or [])[:8]:
+        if isinstance(item, Mapping):
+            food = _text(item.get("food"), 80)
+            quantity = _text(item.get("quantity"), 40)
+            if food and quantity:
+                items.append({"food": food, "quantity": quantity})
+    kcal = _whole(raw.get("approx_kcal"))
+    protein = _whole(raw.get("approx_protein_g"))
+    title = _text(raw.get("title"), 80)
+    if not title or not items or kcal is None or protein is None or not 0 < kcal < 2000 or not 0 <= protein < 150:
+        return None
+    return {"title": title, "items": items, "kcal": kcal, "proteinG": protein}
+
+
+def _strings(raw: object, count: int, limit: int) -> list[str]:
+    return [_text(value, limit) for value in (raw or [])[:count] if _text(value, limit)] if isinstance(raw, list) else []  # type: ignore[union-attr]
+
+
+def validate_week(
+    raw: object, snapshot: Mapping[str, object], week_targets: Mapping[str, object], *, week: int, with_guides: bool
+) -> dict[str, object]:
+    """Check one week from the AI against the schema, the diet rules and that week's calorie target.
+
+    Every meal has two complete options; option A sets the day total and option B must stay close
+    to it, so either choice keeps the day on target. The first week also carries the plan-wide
+    guides (swaps, hydration, eating out, notes).
+    """
     issues: list[str] = []
     if not isinstance(raw, Mapping):
         raise PlanValidationError(["Plan is not an object"])
     terms = forbidden_terms(snapshot)
     diet_type = str(snapshot["dietType"])
     required = REQUIRED_SLOTS[int(snapshot["mealsPerDay"])]  # type: ignore[arg-type]
-    target_kcal = int(targets["calories"])  # type: ignore[arg-type]
+    target_kcal = int(week_targets["calories"])  # type: ignore[arg-type]
     days_raw = raw.get("days")
     if not isinstance(days_raw, list) or len(days_raw) != 7:
-        raise PlanValidationError(["Plan must contain exactly 7 days"])
+        raise PlanValidationError(["The week must contain exactly 7 days"])
     days = []
     for index, day in enumerate(days_raw, start=1):
         if not isinstance(day, Mapping) or not isinstance(day.get("meals"), list):
             issues.append(f"Day {index} has no meals")
             continue
         meals = []
-        slots_seen = []
+        slots_seen: list[str] = []
         for meal in day["meals"][:8]:
             if not isinstance(meal, Mapping):
                 issues.append(f"Day {index} has an invalid meal")
@@ -438,29 +658,30 @@ def validate_plan(raw: object, snapshot: Mapping[str, object], targets: Mapping[
                 issues.append(f"Day {index} has an invalid or repeated meal slot")
                 continue
             slots_seen.append(str(slot))
-            items = []
-            for item in (meal.get("items") or [])[:8]:
-                if isinstance(item, Mapping):
-                    food = _text(item.get("food"), 80)
-                    quantity = _text(item.get("quantity"), 40)
-                    if food and quantity:
-                        items.append({"food": food, "quantity": quantity})
-            kcal = _whole(meal.get("approx_kcal"))
-            protein = _whole(meal.get("approx_protein_g"))
-            title = _text(meal.get("title"), 80)
-            swap = _text(meal.get("swap"), 120)
-            if not title or not items or kcal is None or protein is None or not 0 < kcal < 2000 or not 0 <= protein < 150:
-                issues.append(f"Day {index} {SLOT_LABELS[str(slot)]} is incomplete")
+            label = f"Day {index} {SLOT_LABELS[str(slot)]}"
+            raw_options = meal.get("options")
+            options = [_option(option) for option in raw_options[:2]] if isinstance(raw_options, list) else []
+            if len(options) != 2 or any(option is None for option in options):
+                issues.append(f"{label} needs two complete options")
                 continue
-            hits = find_forbidden(" ".join([title, swap, *(f"{i['food']} {i['quantity']}" for i in items)]), terms, diet_type)
+            first, second = options[0], options[1]
+            assert first is not None and second is not None
+            if not 0.8 * int(first["kcal"]) <= int(second["kcal"]) <= 1.2 * int(first["kcal"]):  # type: ignore[arg-type]
+                issues.append(f"{label} option B ({second['kcal']} kcal) is not within 20% of option A ({first['kcal']} kcal)")
+            if first["title"].casefold() == second["title"].casefold():  # type: ignore[union-attr]
+                issues.append(f"{label} option B must be a different dish")
+            text = " ".join(
+                [str(option["title"]) + " " + " ".join(f"{item['food']} {item['quantity']}" for item in option["items"]) for option in (first, second)]  # type: ignore[union-attr]
+            )
+            hits = find_forbidden(text, terms, diet_type)
             if hits:
-                issues.append(f"Day {index} {SLOT_LABELS[str(slot)]} contains excluded food: {', '.join(hits[:3])}")
-            meals.append({"slot": slot, "title": title, "items": items, "kcal": kcal, "proteinG": protein, "swap": swap})
+                issues.append(f"{label} contains excluded food: {', '.join(hits[:3])}")
+            meals.append({"slot": slot, "options": [first, second]})
         missing = [SLOT_LABELS[slot] for slot in required if slot not in slots_seen]
         if missing:
             issues.append(f"Day {index} is missing {', '.join(missing)}")
         meals.sort(key=lambda item: _slot_order(str(item["slot"])))
-        total = sum(int(meal["kcal"]) for meal in meals)
+        total = sum(int(meal["options"][0]["kcal"]) for meal in meals)  # type: ignore[index]
         if meals and not 0.85 * target_kcal <= total <= 1.15 * target_kcal:
             issues.append(f"Day {index} totals {total} kcal against a {target_kcal} kcal target")
         cost = _whole(day.get("approx_cost_inr"))
@@ -468,33 +689,104 @@ def validate_plan(raw: object, snapshot: Mapping[str, object], targets: Mapping[
             "day": f"Day {index}",
             "meals": meals,
             "totalKcal": total,
-            "totalProteinG": sum(int(meal["proteinG"]) for meal in meals),
+            "totalProteinG": sum(int(meal["options"][0]["proteinG"]) for meal in meals),  # type: ignore[index]
             "approxCostInr": cost if cost is not None and 0 < cost < 5000 else None,
         })
-    substitutions = []
-    for entry in (raw.get("substitutions") or [])[:12]:
-        if isinstance(entry, Mapping):
-            instead = _text(entry.get("instead_of"), 60)
-            use = _text(entry.get("use"), 100)
-            if instead and use:
-                if find_forbidden(use, terms, diet_type):
-                    issues.append("A substitution suggests an excluded food")
-                substitutions.append({"insteadOf": instead, "use": use})
-    tips = [_text(tip, 160) for tip in (raw.get("hydration_tips") or [])[:6] if _text(tip, 160)]
-    notes = [_text(note, 200) for note in (raw.get("notes") or [])[:6] if _text(note, 200)]
-    if find_forbidden(" ".join(notes), terms, diet_type):
-        issues.append("A note suggests an excluded food")
-    summary = _text(raw.get("summary"), 400)
-    if not summary:
-        issues.append("Plan summary is missing")
+    grocery = []
+    for group in (raw.get("grocery_list") or [])[:12] if isinstance(raw.get("grocery_list"), list) else []:
+        if not isinstance(group, Mapping):
+            continue
+        category = _text(group.get("category"), 40)
+        items = []
+        for item in (group.get("items") or [])[:20] if isinstance(group.get("items"), list) else []:
+            if isinstance(item, Mapping):
+                name = _text(item.get("item"), 60)
+                quantity = _text(item.get("quantity"), 40)
+                if name and quantity:
+                    items.append({"item": name, "quantity": quantity})
+        if category and items:
+            grocery.append({"category": category, "items": items})
+    if not grocery:
+        issues.append("The week's grocery list is missing")
+    elif find_forbidden(" ".join(item["item"] for group in grocery for item in group["items"]), terms, diet_type):  # type: ignore[union-attr]
+        issues.append("The grocery list contains an excluded food")
+    prep = _strings(raw.get("prep_tips"), 6, 200)
+    theme = _text(raw.get("theme"), 160)
+    if not theme:
+        issues.append("The week theme is missing")
+    result: dict[str, object] = {
+        "week": week,
+        "theme": theme,
+        "targets": {key: week_targets[key] for key in ("calories", "proteinG", "carbsG", "fatG", "fibreG", "waterLitres")},
+        "days": days,
+        "groceryList": grocery,
+        "prepTips": prep,
+        "approxWeekCostInr": sum(int(day["approxCostInr"] or 0) for day in days) or None,  # type: ignore[arg-type]
+    }
+    if with_guides:
+        substitutions = []
+        for entry in (raw.get("substitutions") or [])[:12] if isinstance(raw.get("substitutions"), list) else []:
+            if isinstance(entry, Mapping):
+                instead = _text(entry.get("instead_of"), 60)
+                use = _text(entry.get("use"), 100)
+                if instead and use:
+                    if find_forbidden(use, terms, diet_type):
+                        issues.append("A substitution suggests an excluded food")
+                    substitutions.append({"insteadOf": instead, "use": use})
+        guides = {
+            "summary": _text(raw.get("summary"), 500),
+            "substitutions": substitutions,
+            "hydrationTips": _strings(raw.get("hydration_tips"), 6, 160),
+            "eatingOut": _strings(raw.get("eating_out_tips"), 6, 200),
+            "notes": _strings(raw.get("notes"), 6, 200),
+        }
+        if not guides["summary"]:
+            issues.append("Plan summary is missing")
+        if len(guides["eatingOut"]) < 2:  # type: ignore[arg-type]
+            issues.append("Add at least two eating-out tips")
+        if find_forbidden(" ".join([*guides["notes"], *guides["eatingOut"]]), terms, diet_type):  # type: ignore[misc]
+            issues.append("A tip suggests an excluded food")
+        result["guides"] = guides
     if issues:
         raise PlanValidationError(issues)
+    return result
+
+
+def assemble_plan(kind: str, weeks: list[Mapping[str, object]]) -> dict[str, object]:
+    """Join checked weeks into the stored plan; plan-wide guides come from week 1."""
+    guides = dict(weeks[0].get("guides") or {}) if weeks else {}
     return {
-        "summary": summary,
-        "days": days,
-        "substitutions": substitutions,
-        "hydrationTips": tips,
-        "notes": notes,
+        "version": 2,
+        "kind": kind,
+        "summary": guides.get("summary", ""),
+        "weeks": [{key: value for key, value in week.items() if key != "guides"} for week in weeks],
+        "substitutions": guides.get("substitutions", []),
+        "hydrationTips": guides.get("hydrationTips", []),
+        "eatingOut": guides.get("eatingOut", []),
+        "notes": guides.get("notes", []),
+    }
+
+
+def normalize_plan(plan: Mapping[str, object]) -> dict[str, object]:
+    """Return any stored plan in the version 2 shape; plans sold before options existed get one option per meal."""
+    if plan.get("version") == 2:
+        return dict(plan)
+    days = []
+    for day in plan.get("days") or []:  # type: ignore[union-attr]
+        meals = []
+        for meal in day.get("meals") or []:
+            option = {"title": meal.get("title", ""), "items": meal.get("items", []), "kcal": meal.get("kcal", 0), "proteinG": meal.get("proteinG", 0)}
+            meals.append({"slot": meal.get("slot"), "options": [option], **({"swap": meal["swap"]} if meal.get("swap") else {})})
+        days.append({**day, "meals": meals})
+    return {
+        "version": 2,
+        "kind": "weekly",
+        "summary": plan.get("summary", ""),
+        "weeks": [{"week": 1, "theme": "", "targets": None, "days": days, "groceryList": [], "prepTips": [], "approxWeekCostInr": None}],
+        "substitutions": plan.get("substitutions", []),
+        "hydrationTips": plan.get("hydrationTips", []),
+        "eatingOut": [],
+        "notes": plan.get("notes", []),
     }
 
 

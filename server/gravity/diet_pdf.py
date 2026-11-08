@@ -271,10 +271,31 @@ def render_plan_pdf(
     targets: Mapping[str, object],
     plan: Mapping[str, object],
 ) -> bytes:
+    """Print-ready plan: analysis, every week with two options per meal, grocery lists and a tracker."""
     member = clean(buyer_name).strip() or "Member"
     doc = _Document(brand, f"{brand.name} - Diet plan {reference} for {member}. General guidance, not medical advice.")
     doc.new_page()
     content_w = PAGE_W - 2 * MARGIN
+    weeks = list(plan.get("weeks") or [])  # type: ignore[arg-type]
+    monthly = plan.get("kind") == "monthly"
+    analysis = targets.get("analysis") if isinstance(targets.get("analysis"), Mapping) else {}
+
+    def section(title: str, lines: list[str]) -> None:
+        if not lines:
+            return
+        doc.ensure(40)
+        doc.text(MARGIN, doc.y - 4, title, 11, bold=True, rgb=INK)
+        doc.rect(MARGIN, doc.y - 10, 28, 2, doc.brand.accent)
+        doc.y -= 22
+        for entry in lines:
+            wrapped = wrap(entry, 9.5, content_w - 12)
+            doc.ensure(len(wrapped) * 12.5 + 4)
+            doc.text(MARGIN, doc.y, "-", 9.5, bold=True, rgb=doc.brand.accent)
+            for line in wrapped:
+                doc.text(MARGIN + 12, doc.y, line, 9.5, rgb=INK)
+                doc.y -= 12.5
+            doc.y -= 3
+        doc.y -= 10
 
     band = 78.0
     doc.rect(0, PAGE_H - band, PAGE_W, band, brand.dark)
@@ -284,7 +305,8 @@ def render_plan_pdf(
         doc.ops.append(f"q 50 0 0 50 {MARGIN:.2f} {PAGE_H - band + 14:.2f} cm /Logo Do Q")
         text_x = MARGIN + 62
     doc.text(text_x, PAGE_H - 40, brand.name.upper(), 18, bold=True, rgb=WHITE)
-    doc.text(text_x, PAGE_H - 58, "PERSONALISED DIET PLAN", 9.5, bold=True, rgb=brand.accent)
+    title = "PERSONALISED 4-WEEK DIET PLAN" if monthly else "PERSONALISED 7-DAY DIET PLAN"
+    doc.text(text_x, PAGE_H - 58, title, 9.5, bold=True, rgb=brand.accent)
     stamp = datetime.fromtimestamp(generated_at, IST).strftime("%d %b %Y")
     doc.text(PAGE_W - MARGIN, PAGE_H - 40, f"Ref {reference}", 9, bold=True, rgb=WHITE, align="right")
     doc.text(PAGE_W - MARGIN, PAGE_H - 55, f"Generated {stamp}", 8.5, rgb=(0.8, 0.8, 0.8), align="right")
@@ -292,9 +314,9 @@ def render_plan_pdf(
 
     details = [
         ("Member", member),
+        ("Plan", "Monthly (4 weeks)" if monthly else "Weekly (7 days)"),
         ("Goal", GOAL_LABELS.get(str(snapshot.get("goal")), "")),
         ("Diet", DIET_LABELS.get(str(snapshot.get("dietType")), "")),
-        ("Meals a day", str(snapshot.get("mealsPerDay", ""))),
     ]
     column = content_w / 4
     for index, (label, value) in enumerate(details):
@@ -303,13 +325,14 @@ def render_plan_pdf(
         doc.text(x, doc.y - 14, wrap(value, 11, column - 8, bold=True)[0], 11, bold=True, rgb=INK)
     doc.y -= 40
 
+    first = weeks[0].get("targets") if weeks and isinstance(weeks[0].get("targets"), Mapping) else targets
     stats = [
-        ("Calories", f"{targets['calories']} kcal"),
-        ("Protein", f"{targets['proteinG']} g"),
-        ("Carbs", f"{targets['carbsG']} g"),
-        ("Fat", f"{targets['fatG']} g"),
-        ("Fibre", f"{targets['fibreG']} g"),
-        ("Water", f"{targets['waterLitres']} L"),
+        ("Calories", f"{first['calories']} kcal"),
+        ("Protein", f"{first['proteinG']} g"),
+        ("Carbs", f"{first['carbsG']} g"),
+        ("Fat", f"{first['fatG']} g"),
+        ("Fibre", f"{first['fibreG']} g"),
+        ("Water", f"{first['waterLitres']} L"),
     ]
     box_w = (content_w - 5 * 6) / 6
     for index, (label, value) in enumerate(stats):
@@ -319,11 +342,45 @@ def render_plan_pdf(
         doc.text(x + 7, doc.y - 12, label.upper(), 7, bold=True, rgb=GREY)
         doc.text(x + 7, doc.y - 30, value, 11.5, bold=True, rgb=INK)
     doc.y -= 56
+
+    # ---- Your analysis -------------------------------------------------------------------
+    facts: list[tuple[str, str]] = []
+    if analysis.get("bmi") is not None:
+        facts.append(("BMI", f"{analysis['bmi']} ({analysis.get('bmiBand', '')})"))
+    facts.append(("Resting burn (BMR)", f"{targets.get('bmr')} kcal"))
+    facts.append(("Maintenance", f"about {targets.get('maintenanceCalories')} kcal"))
+    if analysis.get("hasBca"):
+        facts.append(("Body fat", f"{analysis.get('bodyFatPercent')}% ({analysis.get('bodyFatBand', '')})"))
+        facts.append(("Fat mass / lean mass", f"{analysis.get('fatMassKg')} kg / {analysis.get('fatFreeMassKg')} kg"))
+        if analysis.get("skeletalMuscleKg") is not None:
+            facts.append(("Skeletal muscle", f"{analysis['skeletalMuscleKg']} kg"))
+        if analysis.get("visceralFatGrade") is not None:
+            label = "high, needs attention" if analysis.get("visceralFatHigh") else "in the standard range"
+            facts.append(("Visceral fat", f"grade {float(analysis['visceralFatGrade']):g} ({label})"))
+        if float(analysis.get("fatToLoseKg") or 0) > 0:  # type: ignore[arg-type]
+            facts.append(("Fat to lose for a healthy level", f"about {analysis['fatToLoseKg']} kg"))
+    if analysis.get("weeksToTarget"):
+        facts.append(("Time to your target weight", f"about {analysis['weeksToTarget']} weeks at a safe pace"))
+    rows = (len(facts) + 1) // 2
+    height = 30 + rows * 15 + 8
+    doc.ensure(height + 40)
+    doc.rect(MARGIN, doc.y - height, content_w, height, SHADE)
+    doc.rect(MARGIN, doc.y - height, 3, height, brand.accent)
+    heading = "YOUR BODY ANALYSIS" + (" (FROM YOUR BCA REPORT)" if analysis.get("hasBca") else "")
+    doc.text(MARGIN + 12, doc.y - 16, heading, 8.5, bold=True, rgb=INK)
+    half = (content_w - 24) / 2
+    for index, (label, value) in enumerate(facts):
+        x = MARGIN + 12 + (index % 2) * half
+        y = doc.y - 34 - (index // 2) * 15
+        doc.text(x, y, f"{label}:", 8.5, rgb=GREY)
+        doc.text(x + _width(f"{label}: ", 8.5, False), y, value, 8.5, bold=True, rgb=INK)
+    doc.y -= height + 10
     method = (
-        f"Daily targets use the {targets['method']} equation for your age, height, weight and activity "
-        f"(maintenance about {targets['maintenanceCalories']} kcal), set {targets['adjustment']}. "
-        "Meal calories and costs are estimates."
+        f"Targets are calculated with {targets.get('method')}: maintenance is about {targets.get('maintenanceCalories')} kcal, "
+        f"and your plan is set {targets.get('adjustment')}. Meal calories and costs are estimates."
     )
+    if monthly:
+        method += " Weeks 3 and 4 are recalculated for the weight you should reach by then."
     for line in wrap(method, 8.5, content_w):
         doc.text(MARGIN, doc.y, line, 8.5, rgb=GREY)
         doc.y -= 11
@@ -333,69 +390,131 @@ def render_plan_pdf(
         doc.y -= 14
     doc.y -= 8
 
-    columns = (("Meal", 84.0), ("What to eat", 232.0), ("kcal", 44.0), ("Easy swap", content_w - 84 - 232 - 44))
+    # ---- Weeks ----------------------------------------------------------------------------
+    columns = (("Meal", 70.0), ("Option A", (content_w - 70) / 2), ("Option B (choose instead)", (content_w - 70) / 2))
 
     def table_header() -> None:
         doc.rect(MARGIN, doc.y - 16, content_w, 18, brand.dark)
         x = MARGIN
-        for title, width in columns:
-            doc.text(x + 5, doc.y - 10, title.upper(), 7.5, bold=True, rgb=WHITE)
+        for name, width in columns:
+            doc.text(x + 5, doc.y - 10, name.upper(), 7.5, bold=True, rgb=WHITE)
             x += width
         doc.y -= 18
 
-    for day in plan.get("days", []):  # type: ignore[union-attr]
-        cost = f"  |  about Rs.{day['approxCostInr']}" if day.get("approxCostInr") else ""
-        heading = f"{day['day']}  |  about {day['totalKcal']} kcal, {day['totalProteinG']} g protein{cost}"
-        doc.ensure(70)
-        doc.text(MARGIN, doc.y - 4, heading, 11, bold=True, rgb=INK)
-        doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
-        doc.y -= 18
-        table_header()
-        for row_index, meal in enumerate(day["meals"]):
-            cells = [
-                wrap(SLOT_LABELS.get(str(meal["slot"]), ""), 8.5, columns[0][1] - 10, bold=True),
-                wrap(str(meal["title"]), 8.5, columns[1][1] - 10, bold=True)
-                + [line for item in meal["items"] for line in wrap(f"- {item['food']}: {item['quantity']}", 8.5, columns[1][1] - 10)],
-                [str(meal["kcal"])],
-                wrap(str(meal.get("swap") or "-"), 8, columns[3][1] - 10),
-            ]
-            height = max(len(cell) for cell in cells) * 11 + 8
-            if doc.ensure(height):
-                table_header()
-            if row_index % 2:
-                doc.rect(MARGIN, doc.y - height, content_w, height, SHADE)
-            x = MARGIN
-            for cell_index, (cell, (_, width)) in enumerate(zip(cells, columns)):
-                for line_index, line in enumerate(cell):
-                    bold = cell_index == 0 or (cell_index == 1 and line_index == 0)
-                    size = 8 if cell_index == 3 else 8.5
-                    doc.text(x + 5, doc.y - 11 - line_index * 11, line, size, bold=bold, rgb=INK if cell_index != 3 else GREY)
-                x += width
-            doc.y -= height
-            doc.line(MARGIN, doc.y, MARGIN + content_w, doc.y, RULE)
-        doc.y -= 16
+    def option_lines(option: Mapping[str, object], width: float) -> list[tuple[str, bool, bool]]:
+        lines = [(line, True, False) for line in wrap(str(option["title"]), 8.5, width - 10, bold=True)]
+        for item in option["items"]:  # type: ignore[union-attr]
+            lines += [(line, False, False) for line in wrap(f"- {item['food']}: {item['quantity']}", 8.5, width - 10)]  # type: ignore[index]
+        lines.append((f"about {option['kcal']} kcal, {option['proteinG']} g protein", False, True))
+        return lines
 
-    def section(title: str, lines: list[str]) -> None:
-        if not lines:
-            return
-        doc.ensure(40)
-        doc.text(MARGIN, doc.y - 4, title, 11, bold=True, rgb=INK)
-        doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
-        doc.y -= 22
-        for entry in lines:
-            wrapped = wrap(entry, 9.5, content_w - 12)
-            doc.ensure(len(wrapped) * 12.5 + 4)
-            doc.text(MARGIN, doc.y, "-", 9.5, bold=True, rgb=brand.accent)
-            for line in wrapped:
-                doc.text(MARGIN + 12, doc.y, line, 9.5, rgb=INK)
-                doc.y -= 12.5
-            doc.y -= 3
-        doc.y -= 10
+    for week in weeks:
+        if monthly:
+            doc.ensure(90)
+            doc.rect(MARGIN, doc.y - 30, content_w, 32, brand.dark)
+            doc.text(MARGIN + 10, doc.y - 13, f"WEEK {week['week']}", 12, bold=True, rgb=brand.accent)
+            week_targets = week.get("targets") if isinstance(week.get("targets"), Mapping) else None
+            if week_targets:
+                doc.text(PAGE_W - MARGIN - 10, doc.y - 13, f"{week_targets['calories']} kcal  |  {week_targets['proteinG']} g protein a day", 9, bold=True, rgb=WHITE, align="right")
+            if week.get("theme"):
+                doc.text(MARGIN + 10, doc.y - 25, wrap(str(week["theme"]), 8.5, content_w - 20)[0], 8.5, rgb=(0.85, 0.85, 0.85))
+            doc.y -= 44
+        elif week.get("theme"):
+            for line in wrap(str(week["theme"]), 9.5, content_w):
+                doc.text(MARGIN, doc.y, line, 9.5, bold=True, rgb=INK)
+                doc.y -= 13
+            doc.y -= 4
+        for day in week.get("days", []):  # type: ignore[union-attr]
+            cost = f"  |  about Rs.{day['approxCostInr']}" if day.get("approxCostInr") else ""
+            heading = f"{day['day']}  |  about {day['totalKcal']} kcal, {day['totalProteinG']} g protein{cost}"
+            doc.ensure(80)
+            doc.text(MARGIN, doc.y - 4, (f"Week {week['week']}, " if monthly else "") + heading, 11, bold=True, rgb=INK)
+            doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
+            doc.y -= 18
+            table_header()
+            for row_index, meal in enumerate(day["meals"]):
+                options = meal["options"]
+                cell_a = option_lines(options[0], columns[1][1])
+                if len(options) > 1:
+                    cell_b = option_lines(options[1], columns[2][1])
+                elif meal.get("swap"):
+                    cell_b = [(line, False, True) for line in wrap(f"Easy swap: {meal['swap']}", 8, columns[2][1] - 10)]
+                else:
+                    cell_b = [("-", False, True)]
+                label = [(line, True, False) for line in wrap(SLOT_LABELS.get(str(meal["slot"]), ""), 8.5, columns[0][1] - 10, bold=True)]
+                cells = [label, cell_a, cell_b]
+                height = max(len(cell) for cell in cells) * 11 + 8
+                if doc.ensure(height):
+                    table_header()
+                if row_index % 2:
+                    doc.rect(MARGIN, doc.y - height, content_w, height, SHADE)
+                x = MARGIN
+                for cell, (_, width) in zip(cells, columns):
+                    for line_index, (line, bold, muted) in enumerate(cell):
+                        doc.text(x + 5, doc.y - 11 - line_index * 11, line, 8 if muted else 8.5, bold=bold, rgb=GREY if muted else INK)
+                    x += width
+                doc.y -= height
+                doc.line(MARGIN, doc.y, MARGIN + content_w, doc.y, RULE)
+            doc.y -= 16
+
+        groceries = week.get("groceryList") or []
+        if groceries:
+            doc.ensure(60)
+            label = f"Week {week['week']} grocery list" if monthly else "Grocery list for the week"
+            cost = f"  (food for the week costs about Rs.{week['approxWeekCostInr']})" if week.get("approxWeekCostInr") else ""
+            doc.text(MARGIN, doc.y - 4, label + cost, 11, bold=True, rgb=INK)
+            doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
+            doc.y -= 24
+            half_w = (content_w - 16) / 2
+            entries: list[tuple[str, bool]] = []
+            for group in groceries:  # type: ignore[union-attr]
+                entries.append((str(group["category"]).upper(), True))
+                entries += [(f"[  ] {item['item']}: {item['quantity']}", False) for item in group["items"]]
+            per_column = (len(entries) + 1) // 2
+            columns_of_entries = [entries[:per_column], entries[per_column:]]
+            height = per_column * 12 + 4
+            if doc.ensure(height):
+                doc.y -= 4
+            for column_index, column_entries in enumerate(columns_of_entries):
+                x = MARGIN + column_index * (half_w + 16)
+                for line_index, (text, header) in enumerate(column_entries):
+                    doc.text(x, doc.y - line_index * 12, wrap(text, 8.5, half_w)[0], 7.5 if header else 8.5, bold=header, rgb=GREY if header else INK)
+            doc.y -= height + 8
+        prep = list(week.get("prepTips") or [])  # type: ignore[arg-type]
+        if prep:
+            section(f"Week {week['week']} meal prep" if monthly else "Meal prep for the week", prep)
 
     section("Food swaps", [f"Instead of {item['insteadOf']}: {item['use']}" for item in plan.get("substitutions", [])])  # type: ignore[union-attr]
-    hydration = [f"Aim for about {targets['waterLitres']} litres of water a day, more on hot days and training days."]
+    hydration = [f"Aim for about {first['waterLitres']} litres of water a day, more on hot days and training days."]
     section("Hydration", hydration + list(plan.get("hydrationTips", [])))  # type: ignore[arg-type]
+    section("Eating out, weddings and festivals", list(plan.get("eatingOut", [])))  # type: ignore[arg-type]
     section("Tips", list(plan.get("notes", [])))  # type: ignore[arg-type]
+
+    # ---- Check-in tracker ----------------------------------------------------------------
+    rows_needed = (len(weeks) if monthly else 1) + 1
+    tracker_columns = (("Check-in", 90.0), ("Date", 90.0), ("Weight (kg)", 90.0), ("Waist (cm)", 90.0), ("How I feel", content_w - 360))
+    doc.ensure(40 + rows_needed * 22)
+    doc.text(MARGIN, doc.y - 4, "Your weekly check-in", 11, bold=True, rgb=INK)
+    doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
+    doc.y -= 20
+    doc.rect(MARGIN, doc.y - 16, content_w, 18, brand.dark)
+    x = MARGIN
+    for name, width in tracker_columns:
+        doc.text(x + 5, doc.y - 10, name.upper(), 7.5, bold=True, rgb=WHITE)
+        x += width
+    doc.y -= 18
+    for row_index in range(rows_needed):
+        label = "Start" if row_index == 0 else f"End of week {row_index}"
+        if row_index % 2:
+            doc.rect(MARGIN, doc.y - 22, content_w, 22, SHADE)
+        doc.text(MARGIN + 5, doc.y - 14, label, 8.5, bold=True, rgb=INK)
+        doc.y -= 22
+        doc.line(MARGIN, doc.y, MARGIN + content_w, doc.y, RULE)
+    doc.y -= 16
+    for line in wrap("Weigh yourself on the same day each week, in the morning before food. Repeat your BCA test after 4 weeks to see fat lost and muscle kept.", 8.5, content_w):
+        doc.text(MARGIN, doc.y, line, 8.5, rgb=GREY)
+        doc.y -= 11
+    doc.y -= 12
 
     disclaimer = (
         "This plan is general fitness nutrition guidance generated with the help of AI from the details you "

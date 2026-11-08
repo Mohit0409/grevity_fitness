@@ -31,7 +31,10 @@ from server.gravity.diet_nutrition import (
     forbidden_terms,
     review_reasons,
     validate_input,
-    validate_plan,
+    assemble_plan,
+    clean_bca,
+    normalize_plan,
+    validate_week,
 )
 from server.gravity.diet_pdf import Brand, render_plan_pdf
 from server.gravity.diet_plan import (
@@ -169,24 +172,55 @@ class FakeTranslator:
 def plan_for(request, *, forbidden=False, days=7):
     slots = request["mealSlots"]
     kcal = request["dailyTargets"]["calories"] // len(slots)
-    meals = [
-        {
-            "slot": slot,
-            "title": "Chicken curry" if forbidden and slot == "lunch" else f"Moong dal chilla ({slot})",
+    week = request.get("week", 1)
+
+    def option(name, slot):
+        return {
+            "title": f"{name} ({slot}, week {week})",
             "items": [{"food": "Moong dal", "quantity": "60 g raw"}, {"food": "Curd", "quantity": "1 katori"}],
             "approx_kcal": kcal,
             "approx_protein_g": 25,
-            "swap": "Besan chilla",
+        }
+
+    meals = [
+        {
+            "slot": slot,
+            "options": [
+                {**option("Moong dal chilla", slot), "title": "Chicken curry"} if forbidden and slot == "lunch" else option("Moong dal chilla", slot),
+                option("Besan chilla", slot),
+            ],
         }
         for slot in slots
     ]
-    return {
-        "summary": "A simple vegetarian week built around dal, curd and seasonal vegetables.",
+    output = {
+        "theme": f"Week {week}: dal, curd and seasonal vegetables.",
         "days": [{"meals": meals, "approx_cost_inr": 190} for _ in range(days)],
-        "substitutions": [{"instead_of": "Paneer", "use": "Soy chunks"}],
-        "hydration_tips": ["Carry a 1 litre bottle to the gym."],
-        "notes": ["Cook dal for two days at once."],
+        "grocery_list": [{"category": "Pulses and legumes", "items": [{"item": "Moong dal", "quantity": "700 g"}]}],
+        "prep_tips": ["Soak dal the night before."],
     }
+    if request.get("includeGuides", True):
+        output.update({
+            "summary": "A simple vegetarian week built around dal, curd and seasonal vegetables.",
+            "substitutions": [{"instead_of": "Paneer", "use": "Soy chunks"}],
+            "hydration_tips": ["Carry a 1 litre bottle to the gym."],
+            "eating_out_tips": ["Pick tandoori roti over naan.", "At weddings, fill half the plate with salad and dal first."],
+            "notes": ["Cook dal for two days at once."],
+        })
+    return output
+
+
+def checked_plan(snapshot, targets, **kwargs):
+    request = build_request(snapshot, targets)
+    week = validate_week(plan_for(request, **kwargs), snapshot, targets["weeks"][0], week=1, with_guides=True)
+    return assemble_plan(snapshot["planKind"], [week])
+
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"0" * 4000
+
+BCA = {
+    "weightKg": 84, "bodyFatPercent": 21.1, "fatMassKg": 17.72, "skeletalMuscleKg": 37.7, "muscleMassKg": 61.8,
+    "fatFreeMassKg": 66.2, "visceralFatGrade": 5, "bmrKcal": 1799, "bodyAge": 27, "measuredOn": "2026-11-04",
+}
 
 
 class NutritionTests(unittest.TestCase):
@@ -254,19 +288,97 @@ class NutritionTests(unittest.TestCase):
         snapshot = validate_input(payload())
         targets = compute_targets(snapshot)
         request = build_request(snapshot, targets)
-        plan = validate_plan(plan_for(request), snapshot, targets)
-        self.assertEqual(len(plan["days"]), 7)
-        self.assertEqual(plan["days"][0]["meals"][0]["slot"], "breakfast")
+        week_targets = targets["weeks"][0]
+
+        def check(raw):
+            return validate_week(raw, snapshot, week_targets, week=1, with_guides=True)
+
+        week = check(plan_for(request))
+        self.assertEqual(len(week["days"]), 7)
+        self.assertEqual(week["days"][0]["meals"][0]["slot"], "breakfast")
+        self.assertEqual(len(week["days"][0]["meals"][0]["options"]), 2)
+        self.assertEqual(week["groceryList"][0]["items"][0]["item"], "Moong dal")
+        self.assertEqual(week["guides"]["eatingOut"][0], "Pick tandoori roti over naan.")
         with self.assertRaises(PlanValidationError) as caught:
-            validate_plan(plan_for(request, forbidden=True), snapshot, targets)
+            check(plan_for(request, forbidden=True))
         self.assertTrue(any("chicken" in issue for issue in caught.exception.issues))
         with self.assertRaises(PlanValidationError):
-            validate_plan(plan_for(request, days=6), snapshot, targets)
+            check(plan_for(request, days=6))
         short = plan_for(request)
         short["days"][2]["meals"] = short["days"][2]["meals"][:2]
         with self.assertRaises(PlanValidationError) as caught:
-            validate_plan(short, snapshot, targets)
+            check(short)
         self.assertTrue(any("Day 3" in issue for issue in caught.exception.issues))
+        single = plan_for(request)
+        single["days"][0]["meals"][0]["options"] = single["days"][0]["meals"][0]["options"][:1]
+        with self.assertRaises(PlanValidationError) as caught:
+            check(single)
+        self.assertTrue(any("two complete options" in issue for issue in caught.exception.issues))
+        heavy = plan_for(request)
+        heavy["days"][1]["meals"][1]["options"][1]["approx_kcal"] *= 2
+        with self.assertRaises(PlanValidationError) as caught:
+            check(heavy)
+        self.assertTrue(any("not within 20%" in issue for issue in caught.exception.issues))
+        no_grocery = plan_for(request)
+        no_grocery["grocery_list"] = []
+        with self.assertRaises(PlanValidationError) as caught:
+            check(no_grocery)
+        self.assertTrue(any("grocery list" in issue for issue in caught.exception.issues))
+        later = plan_for({**request, "includeGuides": False, "week": 2})
+        week_two = validate_week(later, snapshot, week_targets, week=2, with_guides=False)
+        self.assertNotIn("guides", week_two)
+
+    def test_old_plans_are_shown_in_the_new_shape(self):
+        old = {
+            "summary": "Old plan", "notes": ["n"], "hydrationTips": [], "substitutions": [],
+            "days": [{"day": "Day 1", "totalKcal": 2000, "totalProteinG": 100, "approxCostInr": 150,
+                      "meals": [{"slot": "breakfast", "title": "Poha", "items": [{"food": "Poha", "quantity": "1 plate"}], "kcal": 400, "proteinG": 12, "swap": "Upma"}]}],
+        }
+        plan = normalize_plan(old)
+        meal = plan["weeks"][0]["days"][0]["meals"][0]
+        self.assertEqual((plan["version"], plan["kind"], len(plan["weeks"])), (2, "weekly", 1))
+        self.assertEqual((meal["options"][0]["title"], meal["swap"]), ("Poha", "Upma"))
+        self.assertEqual(normalize_plan(plan), plan)
+
+    def test_bca_values_are_checked_and_completed(self):
+        clean, problem = clean_bca({"weightKg": 84, "bodyFatPercent": 21.1})
+        self.assertIsNone(problem)
+        self.assertEqual((clean["fatMassKg"], clean["fatFreeMassKg"]), (17.7, 66.3))
+        for bad in ({"weightKg": 84}, {"weightKg": 84, "bodyFatPercent": 90}, {"weightKg": 84, "bodyFatPercent": 21, "fatMassKg": 40},
+                    {"weightKg": 84, "bodyFatPercent": 21, "skeletalMuscleKg": 90}, {"weightKg": 84, "bodyFatPercent": 21, "name": "x"},
+                    {"weightKg": 84, "bodyFatPercent": 21, "measuredOn": "04/11/2026"}, "report"):
+            self.assertIsNone(clean_bca(bad)[0], bad)
+        with self.assertRaises(DietInputError) as caught:
+            validate_input(payload(weightKg=70, bca=BCA))
+        self.assertIn("weightKg", caught.exception.fields)
+        with self.assertRaises(DietInputError) as caught:
+            validate_input(payload(planKind="yearly"))
+        self.assertIn("planKind", caught.exception.fields)
+
+    def test_bca_changes_the_targets(self):
+        plain = compute_targets(validate_input(payload(weightKg=84, heightCm=180, age=26)))
+        with_bca = compute_targets(validate_input(payload(weightKg=84, heightCm=180, age=26, bca=BCA)))
+        self.assertEqual(with_bca["method"], "Katch-McArdle (from your BCA lean mass)")
+        self.assertEqual(with_bca["bmr"], round(370 + 21.6 * 66.2))
+        self.assertEqual(with_bca["proteinG"], round(2.2 * 66.2))
+        self.assertNotEqual(plain["bmr"], with_bca["bmr"])
+        analysis = with_bca["analysis"]
+        self.assertEqual((analysis["bodyFatBand"], analysis["visceralFatHigh"], analysis["hasBca"]), ("above ideal", False, True))
+        self.assertEqual(analysis["fatToLoseKg"], round(84 - 66.2 / (1 - 0.18), 1))
+        high = compute_targets(validate_input(payload(weightKg=84, heightCm=180, age=26, bca={**BCA, "visceralFatGrade": 12})))
+        self.assertTrue(high["analysis"]["visceralFatHigh"])
+        self.assertAlmostEqual(high["fibreG"], with_bca["fibreG"] + 5, delta=1)
+
+    def test_monthly_targets_follow_expected_progress(self):
+        weekly = compute_targets(validate_input(payload()))
+        self.assertEqual([week["week"] for week in weekly["weeks"]], [1])
+        monthly = compute_targets(validate_input(payload(planKind="monthly")))
+        weeks = monthly["weeks"]
+        self.assertEqual([week["week"] for week in weeks], [1, 2, 3, 4])
+        self.assertEqual(weeks[0]["calories"], weeks[1]["calories"])
+        self.assertEqual(weeks[2]["projectedWeightKg"], 79.0)
+        self.assertLessEqual(weeks[2]["calories"], weeks[0]["calories"])
+        self.assertEqual(monthly["analysis"]["weeksToTarget"], 16)
 
 
 class AiRequestTests(unittest.TestCase):
@@ -279,6 +391,14 @@ class AiRequestTests(unittest.TestCase):
         self.assertNotIn("health", text)
         self.assertEqual(request["excludedFoods"], ["peanuts", "mushroom"])
         self.assertEqual(request["mealSlots"], ["breakfast", "mid_morning", "lunch", "evening_snack", "dinner"])
+        self.assertEqual((request["week"], request["weeksInPlan"], request["includeGuides"]), (1, 1, True))
+        self.assertNotIn("bodyComposition", request)
+        bca_snapshot = validate_input(payload(weightKg=84, heightCm=180, age=26, planKind="monthly", bca=BCA))
+        later = build_request(bca_snapshot, compute_targets(bca_snapshot), week=3, avoid_dishes=["Poha"])
+        self.assertEqual((later["week"], later["weeksInPlan"], later["includeGuides"], later["avoidDishes"]), (3, 4, False, ["Poha"]))
+        self.assertEqual(later["bodyComposition"]["bodyFatPercent"], 21.1)
+        self.assertNotIn("measuredOn", later["bodyComposition"])
+        self.assertNotIn("2026-11-04", json.dumps(later))
 
     def test_body_uses_structured_output_and_fallbacks_only_where_supported(self):
         snapshot = validate_input(payload())
@@ -342,7 +462,7 @@ class PdfTests(unittest.TestCase):
     def test_pdf_is_branded_paginated_and_latin_only(self):
         snapshot = validate_input(payload(name="Rahul Sharma"))
         targets = compute_targets(snapshot)
-        plan = validate_plan(plan_for(build_request(snapshot, targets)), snapshot, targets)
+        plan = checked_plan(snapshot, targets)
         plan["notes"].append("Budget ₹150 – 250 a day × 7 days, a very long note " * 6)
         data = render_plan_pdf(
             brand=Brand("Gravity Fitness", "+91 79995 26112", (0.72, 1.0, 0.17), (0.04, 0.04, 0.06), LOGO_PATH),
@@ -363,7 +483,7 @@ class PdfTests(unittest.TestCase):
         gravity_logo = LOGO_PATH
         snapshot = validate_input(payload())
         targets = compute_targets(snapshot)
-        plan = validate_plan(plan_for(build_request(snapshot, targets)), snapshot, targets)
+        plan = checked_plan(snapshot, targets)
         data = render_plan_pdf(
             brand=Brand("Gravity Fitness", "", (0.8, 1.0, 0.2), (0.07, 0.08, 0.06), gravity_logo),
             reference="GF-DP-ABC234", buyer_name="Test", generated_at=FIXED_NOW,
@@ -431,7 +551,8 @@ class OrderFlowTests(ServiceCase):
         self.assertEqual(self.gateway.orders["order_diet_0001"]["amount"], 10_000)
         result = self.pay(started)
         self.assertEqual(result["status"], "ready")
-        self.assertEqual(len(result["plan"]["days"]), 7)
+        self.assertEqual(len(result["plan"]["weeks"][0]["days"]), 7)
+        self.assertEqual((result["planKind"], result["bcaUsed"], result["progress"]), ("weekly", False, {"weeksDone": 1, "weeksTotal": 1}))
         self.assertEqual(len(self.generator.calls), 1)
         filename, pdf = self.service.pdf(started["accessToken"])
         self.assertTrue(filename.startswith("Gravity-Fitness-Diet-Plan-GF-DP-"))
@@ -633,10 +754,12 @@ class HindiTests(ServiceCase):
         english, hindi = view["plan"], view["hindi"]["plan"]
         self.assertEqual((view["hindi"]["status"], view["hindi"]["canRequest"]), ("ready", False))
         self.assertEqual(hindi["summary"], self.HINDI + english["summary"])
-        meal_en, meal_hi = english["days"][0]["meals"][0], hindi["days"][0]["meals"][0]
+        meal_en, meal_hi = english["weeks"][0]["days"][0]["meals"][0]["options"][0], hindi["weeks"][0]["days"][0]["meals"][0]["options"][0]
         self.assertEqual(meal_hi["items"][0], {"food": self.HINDI + "Moong dal", "quantity": self.HINDI + "60 g raw"})
-        self.assertEqual((meal_hi["slot"], meal_hi["kcal"], meal_hi["proteinG"]), (meal_en["slot"], meal_en["kcal"], meal_en["proteinG"]))
-        self.assertEqual([day["totalKcal"] for day in hindi["days"]], [day["totalKcal"] for day in english["days"]])
+        self.assertEqual((meal_hi["kcal"], meal_hi["proteinG"]), (meal_en["kcal"], meal_en["proteinG"]))
+        self.assertEqual([day["totalKcal"] for day in hindi["weeks"][0]["days"]], [day["totalKcal"] for day in english["weeks"][0]["days"]])
+        self.assertEqual(hindi["weeks"][0]["groceryList"][0]["items"][0]["item"], self.HINDI + "Moong dal")
+        self.assertEqual(hindi["eatingOut"][0], self.HINDI + "Pick tandoori roti over naan.")
         self.assertEqual(hindi["substitutions"][0]["use"], self.HINDI + "Soy chunks")
         pieces = list(self.translator.calls[0]["pieces"].values())
         self.assertEqual(len(pieces), len(set(pieces)))
@@ -849,6 +972,110 @@ def exchange(base, path, *, method="GET", body=None, headers=None, raw=None):
         return error.code, error.headers, json.loads(error.read() or b"{}")
 
 
+class FakeBcaReader:
+    configured = True
+    model = "claude-sonnet-5-5"
+
+    def __init__(self, values=None):
+        self.calls = []
+        self.values = values if values is not None else {
+            "isReport": True, "weightKg": 84, "bodyFatPercent": 21.1, "fatMassKg": 17.72, "skeletalMuscleKg": 37.7,
+            "muscleMassKg": 61.8, "fatFreeMassKg": 66.2, "visceralFatGrade": 5, "bmrKcal": 1799, "proteinKg": 13.2,
+            "waterKg": 48.6, "boneMassKg": 3.5, "subcutaneousFatPercent": 19.5, "bodyAge": 27, "bodyScore": 80,
+            "waistHipRatio": 0.91, "recommendedWeightKg": 77.9, "measuredOn": "2026-11-04",
+        }
+
+    def read(self, image, media_type):
+        self.calls.append({"size": len(image), "mediaType": media_type})
+        return {"values": dict(self.values), "model": self.model, "inputTokens": 1600, "outputTokens": 200, "costMicrousd": 5200}
+
+
+class PlanV2Tests(ServiceCase):
+    def test_monthly_plan_costs_200_and_builds_four_different_weeks(self):
+        started = self.order(key="monthly-key-0000001", planKind="monthly")
+        self.assertEqual(started["order"]["checkout"]["amountPaise"], 20_000)
+        self.assertIn("monthly plan", started["order"]["checkout"]["description"])
+        self.assertEqual(started["order"]["progress"], {"weeksDone": 0, "weeksTotal": 4})
+        result = self.pay(started, amount=20_000)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual((result["planKind"], result["planLabel"]), ("monthly", "Monthly plan"))
+        plan = result["plan"]
+        self.assertEqual([week["week"] for week in plan["weeks"]], [1, 2, 3, 4])
+        self.assertEqual(plan["kind"], "monthly")
+        self.assertEqual(len(self.generator.calls), 4)
+        requests = [call["request"] for call in self.generator.calls]
+        self.assertEqual([request["includeGuides"] for request in requests], [True, False, False, False])
+        self.assertNotIn("avoidDishes", requests[0])
+        self.assertIn("Moong dal chilla (breakfast, week 1)", requests[1]["avoidDishes"])
+        self.assertIn("Moong dal chilla (breakfast, week 2)", requests[2]["avoidDishes"])
+        self.assertEqual(plan["eatingOut"][0], "Pick tandoori roti over naan.")
+        self.assertLessEqual(plan["weeks"][2]["targets"]["calories"], plan["weeks"][0]["targets"]["calories"])
+        self.assertTrue(self.service.pdf(started["accessToken"])[1].startswith(b"%PDF"))
+        summary = self.service.admin_summary(self.owner())
+        self.assertEqual((summary["soldMonthly"], summary["soldWeekly"], summary["grossPaise"]), (1, 0, 20_000))
+
+    def test_a_failed_week_resumes_without_redoing_finished_weeks(self):
+        self.service.retry_delay = None
+        started = self.order(key="monthly-key-0000002", planKind="monthly")
+        original = self.generator.generate
+        count = [0]
+
+        def generate(request, feedback=None):
+            count[0] += 1
+            if count[0] == 3:
+                self.generator.calls.append({"request": request, "feedback": feedback})
+                raise DietAIError("ai_http_529", retryable=True)
+            return original(request, feedback)
+
+        self.generator.generate = generate
+        result = self.pay(started, amount=20_000)
+        self.assertEqual(result["status"], "generation_failed")
+        self.assertEqual(result["progress"], {"weeksDone": 2, "weeksTotal": 4})
+        self.assertTrue(result["partial"])
+        self.assertEqual([week["week"] for week in result["plan"]["weeks"]], [1, 2])
+        calls_before = len(self.generator.calls)
+        retried = self.service.retry(started["accessToken"])
+        self.assertEqual(retried["status"], "ready")
+        self.assertEqual(len(self.generator.calls) - calls_before, 2)
+        self.assertEqual([week["week"] for week in retried["plan"]["weeks"]], [1, 2, 3, 4])
+        self.assertEqual(retried["plan"]["summary"], "A simple vegetarian week built around dal, curd and seasonal vegetables.")
+
+    def test_bca_plan_records_the_report_and_uses_lean_mass(self):
+        started = self.order(key="bca-key-000000001", weightKg=84, heightCm=180, age=26, targetWeightKg=78, bca=dict(BCA))
+        result = self.pay(started)
+        self.assertTrue(result["bcaUsed"])
+        self.assertEqual(result["targets"]["method"], "Katch-McArdle (from your BCA lean mass)")
+        self.assertEqual(result["targets"]["analysis"]["bodyFatPercent"], 21.1)
+        request = self.generator.calls[0]["request"]
+        self.assertEqual(request["bodyComposition"]["fatFreeMassKg"], 66.2)
+        self.assertTrue(self.service.admin_list(self.owner())[0]["bcaUsed"])
+
+    def test_reading_a_report(self):
+        reader = FakeBcaReader()
+        self.service.bca_reader = reader
+        result = self.service.read_bca(JPEG_BYTES, remote_addr="10.0.0.5")
+        self.assertTrue(result["isReport"])
+        self.assertEqual((result["values"]["bodyFatPercent"], result["values"]["visceralFatGrade"], result["values"]["measuredOn"]), (21.1, 5, "2026-11-04"))
+        self.assertEqual(reader.calls[0]["mediaType"], "image/jpeg")
+        reader.values = {**reader.values, "bodyFatPercent": 250, "fatMassKg": None}
+        self.assertFalse(self.service.read_bca(JPEG_BYTES, remote_addr="10.0.0.5")["isReport"])
+        reader.values = {**reader.values, "isReport": False}
+        self.assertEqual(self.service.read_bca(JPEG_BYTES, remote_addr="10.0.0.5"), {"isReport": False, "values": {}})
+        with self.assertRaises(DietInputError):
+            self.service.read_bca(b"GIF89a" + b"0" * 4000, remote_addr="10.0.0.5")
+        with self.assertRaises(DietInputError):
+            self.service.read_bca(b"\xff\xd8\xff" + b"0" * (3 * 1024 * 1024), remote_addr="10.0.0.5")
+        for _ in range(3):
+            self.service.read_bca(JPEG_BYTES, remote_addr="10.0.0.5")
+        with self.assertRaises(DietPlanRateLimited):
+            self.service.read_bca(JPEG_BYTES, remote_addr="10.0.0.5")
+        with self.database.session() as connection:
+            rows = connection.execute("SELECT result,ai_cost_microusd FROM ai_diet_bca_reads").fetchall()
+        self.assertEqual([row[0] for row in rows], ["read", "not_report", "not_report", "not_report", "not_report", "not_report"])
+        summary = self.service.admin_summary(self.owner())
+        self.assertEqual((summary["bcaReads"], summary["aiCostMicrousd"]), (1, 6 * 5200))
+
+
 class HttpTests(unittest.TestCase):
     def csrf(self, base):
         status, headers, body = exchange(base, "/api/diet/token")
@@ -875,7 +1102,7 @@ class HttpTests(unittest.TestCase):
             status, _, result = exchange(base, "/api/diet/order/verify", method="POST", body=body, headers=access)
             self.assertEqual((status, result["order"]["status"]), (200, "ready"))
             status, _, result = exchange(base, "/api/diet/order", headers={"X-Diet-Access": token})
-            self.assertEqual(len(result["order"]["plan"]["days"]), 7)
+            self.assertEqual(len(result["order"]["plan"]["weeks"][0]["days"]), 7)
             status, headers, pdf = exchange(base, "/api/diet/order/pdf", headers={"X-Diet-Access": token})
             self.assertEqual((status, headers.get("Content-Type")), (200, "application/pdf"))
             self.assertTrue(pdf.startswith(b"%PDF"))
@@ -885,7 +1112,7 @@ class HttpTests(unittest.TestCase):
             self.assertEqual((status, result), (403, {"error": "forbidden"}))
             status, _, result = exchange(base, "/api/diet/order/hindi", method="POST", headers=access)
             self.assertEqual((status, result["order"]["hindi"]["status"]), (200, "ready"))
-            self.assertEqual(len(result["order"]["hindi"]["plan"]["days"]), 7)
+            self.assertEqual(len(result["order"]["hindi"]["plan"]["weeks"][0]["days"]), 7)
             status, _, _ = exchange(base, "/api/diet/order/hindi", headers=access)
             self.assertEqual(status, 405)
 
@@ -901,6 +1128,25 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual((status, result), (403, {"error": "forbidden"}))
             status, _, result = exchange(base, "/api/diet/orders", method="POST", body=payload(age="x"), headers=dict(common, **{"Idempotency-Key": "http-diet-key-0005"}))
             self.assertEqual((status, result["error"]), (422, "diet_validation"))
+
+    def test_report_upload_over_http(self):
+        with running_server() as (server, base):
+            server.diet_plan_service.bca_reader = FakeBcaReader()
+            status, _, config = exchange(base, "/api/diet/config")
+            self.assertEqual([plan["pricePaise"] for plan in config["plans"]], [10_000, 20_000])
+            self.assertTrue(config["bcaUpload"])
+            common = self.csrf(base)
+            status, headers, result = exchange(base, "/api/diet/bca/read", method="POST", raw=JPEG_BYTES, headers=dict(common, **{"Content-Type": "image/jpeg"}))
+            self.assertEqual((status, result["isReport"], result["values"]["weightKg"]), (200, True, 84))
+            self.assertEqual(headers.get("Cache-Control"), "no-store")
+            status, _, result = exchange(base, "/api/diet/bca/read", method="POST", raw=JPEG_BYTES, headers={"Origin": base, "Content-Type": "image/jpeg"})
+            self.assertEqual((status, result), (403, {"error": "forbidden"}))
+            status, _, result = exchange(base, "/api/diet/bca/read", method="POST", raw=b"text", headers=dict(common, **{"Content-Type": "text/plain"}))
+            self.assertEqual((status, result["error"]), (422, "diet_validation"))
+            status, _, _ = exchange(base, "/api/diet/bca/read", headers=common)
+            self.assertEqual(status, 405)
+            created_status, _, created = exchange(base, "/api/diet/orders", method="POST", body=payload(planKind="monthly", weightKg=84, heightCm=180, age=26, bca=dict(BCA)), headers=dict(common, **{"Idempotency-Key": "http-diet-key-bca01"}))
+            self.assertEqual((created_status, created["order"]["checkout"]["amountPaise"], created["order"]["bcaUsed"]), (201, 20_000, True))
 
     def test_disabled_feature_returns_unavailable(self):
         with running_server(DIET_PLAN_ENABLED="false") as (_server, base):
