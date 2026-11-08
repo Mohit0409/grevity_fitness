@@ -80,7 +80,7 @@ NFS_LOGO_PATH = Path(__file__).resolve().parent / "brand" / "diet-logo-nfs.png"
 GYM_BRANDS = {
     "gravity": ("Gravity Fitness", None, (0.722, 1.000, 0.173), (0.035, 0.043, 0.059), LOGO_PATH, "https://gravityfitnessnmh.com"),
     "nfs": ("Need For Strength", "+919179576844", (0.910, 0.380, 0.176), (0.102, 0.102, 0.102), NFS_LOGO_PATH, "https://nfsnmh.com"),
-    "mj44": ("MadeByMJ44", "", (0.827, 0.659, 0.361), (0.016, 0.035, 0.055), None, "https://madebymj44.com"),
+    "mj44": ("MadeByMJ44", "+918963942394", (0.827, 0.659, 0.361), (0.016, 0.035, 0.055), None, "https://madebymj44.com"),
 }
 PLAN_PAGE_PATH = "/pages/ai-diet-plan.html"
 PLANNER_PAGE_PATH = "/pages/diet-planner.html"
