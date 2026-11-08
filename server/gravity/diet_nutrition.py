@@ -574,7 +574,7 @@ def find_forbidden(text: str, terms: tuple[str, ...], diet_type: str) -> list[st
     if diet_type == "vegan":
         for phrase in VEGAN_EXEMPT_PHRASES:
             lowered = lowered.replace(phrase, " ")
-        lowered = re.sub(r"b(" + "|".join(PLANT_MILK_PREFIXES) + r")[ -]?(milk|curd|yogurt|yoghurt)\b", " ", lowered)
+        lowered = re.sub(r"\b(" + "|".join(PLANT_MILK_PREFIXES) + r")[ -]?(milk|curd|yogurt|yoghurt)\b", " ", lowered)
     if diet_type == "jain":
         for phrase in JAIN_EXEMPT_PHRASES:
             lowered = lowered.replace(phrase, " ")
