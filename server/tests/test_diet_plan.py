@@ -328,6 +328,27 @@ class NutritionTests(unittest.TestCase):
         week_two = validate_week(later, snapshot, week_targets, week=2, with_guides=False)
         self.assertNotIn("guides", week_two)
 
+    def test_vegetarian_keema_and_tips_naming_allergens(self):
+        veg = forbidden_terms({"dietType": "vegetarian", "allergies": [], "avoidFoods": []})
+        self.assertEqual(find_forbidden("Soya keema with 2 rotis", veg, "vegetarian"), [])
+        self.assertEqual(find_forbidden("Paneer kheema", veg, "vegetarian"), [])
+        self.assertIn("keema", find_forbidden("Mutton keema", veg, "vegetarian"))
+        self.assertIn("keema", find_forbidden("Keema pav", veg, "vegetarian"))
+        egg = forbidden_terms({"dietType": "eggetarian", "allergies": [], "avoidFoods": []})
+        self.assertEqual(find_forbidden("Egg keema", egg, "eggetarian"), [])
+        self.assertTrue(find_forbidden("Egg keema", veg, "vegetarian"))
+        snapshot = validate_input(payload())
+        targets = compute_targets(snapshot)
+        raw = plan_for(build_request(snapshot, targets))
+        raw["notes"].append("This plan contains no peanuts or mushroom.")
+        raw["substitutions"].append({"instead_of": "Chana", "use": "Peanuts"})
+        week = validate_week(raw, snapshot, targets["weeks"][0], week=1, with_guides=True)
+        self.assertEqual(week["guides"]["notes"], ["Cook dal for two days at once."])
+        self.assertEqual(week["guides"]["substitutions"], [{"insteadOf": "Paneer", "use": "Soy chunks"}])
+        raw["summary"] = "A week with peanut snacks."
+        with self.assertRaises(PlanValidationError):
+            validate_week(raw, snapshot, targets["weeks"][0], week=1, with_guides=True)
+
     def test_old_plans_are_shown_in_the_new_shape(self):
         old = {
             "summary": "Old plan", "notes": ["n"], "hydrationTips": [], "substitutions": [],

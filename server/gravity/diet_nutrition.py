@@ -135,6 +135,9 @@ JAIN_WORDS = (
     "spring onion", "leek", "shallot",
 )
 JAIN_EXEMPT_PHRASES = ("dry ginger", "ginger powder", "sonth", "saunth")
+# Vegetarian dishes named after keema (mince): soya, paneer, tofu or vegetable "keema".
+VEG_KEEMA = r"\b(soya|soy|paneer|tofu|veg|vegetable|mixed veg|chana|rajma)[ -](keema|kheema)\b"
+EGG_KEEMA = r"\b(egg|anda|ande)[ -](keema|kheema)\b"
 ALLERGEN_EXPANSIONS = {
     "peanut": ("peanut", "peanuts", "groundnut", "groundnuts", "moongphali", "mungfali"),
     "groundnut": ("peanut", "peanuts", "groundnut", "groundnuts", "moongphali", "mungfali"),
@@ -571,10 +574,14 @@ def find_forbidden(text: str, terms: tuple[str, ...], diet_type: str) -> list[st
     if diet_type == "vegan":
         for phrase in VEGAN_EXEMPT_PHRASES:
             lowered = lowered.replace(phrase, " ")
-        lowered = re.sub(r"\b(" + "|".join(PLANT_MILK_PREFIXES) + r")[ -]?(milk|curd|yogurt|yoghurt)\b", " ", lowered)
+        lowered = re.sub(r"b(" + "|".join(PLANT_MILK_PREFIXES) + r")[ -]?(milk|curd|yogurt|yoghurt)\b", " ", lowered)
     if diet_type == "jain":
         for phrase in JAIN_EXEMPT_PHRASES:
             lowered = lowered.replace(phrase, " ")
+    if diet_type in {"vegetarian", "eggetarian", "vegan", "jain"}:
+        lowered = re.sub(VEG_KEEMA, " ", lowered)
+    if diet_type == "eggetarian":
+        lowered = re.sub(EGG_KEEMA, " ", lowered)
     hits = []
     for term in terms:
         if re.search(r"(?<![a-zऀ-ॿ])" + re.escape(term) + r"(?![a-zऀ-ॿ])", lowered):
@@ -710,7 +717,7 @@ def validate_week(
         issues.append("The week's grocery list is missing")
     elif find_forbidden(" ".join(item["item"] for group in grocery for item in group["items"]), terms, diet_type):  # type: ignore[union-attr]
         issues.append("The grocery list contains an excluded food")
-    prep = _strings(raw.get("prep_tips"), 6, 200)
+    prep = [tip for tip in _strings(raw.get("prep_tips"), 6, 200) if not find_forbidden(tip, terms, diet_type)]
     theme = _text(raw.get("theme"), 160)
     if not theme:
         issues.append("The week theme is missing")
@@ -724,28 +731,32 @@ def validate_week(
         "approxWeekCostInr": sum(int(day["approxCostInr"] or 0) for day in days) or None,  # type: ignore[arg-type]
     }
     if with_guides:
+        # Tips are advice, not meals: one that names an excluded food (even to say the plan avoids it)
+        # is dropped rather than failing a week whose meals are all fine.
+        def clean(values: list[str]) -> list[str]:
+            return [value for value in values if not find_forbidden(value, terms, diet_type)]
+
         substitutions = []
         for entry in (raw.get("substitutions") or [])[:12] if isinstance(raw.get("substitutions"), list) else []:
             if isinstance(entry, Mapping):
                 instead = _text(entry.get("instead_of"), 60)
                 use = _text(entry.get("use"), 100)
-                if instead and use:
-                    if find_forbidden(use, terms, diet_type):
-                        issues.append("A substitution suggests an excluded food")
+                if instead and use and not find_forbidden(f"{instead} {use}", terms, diet_type):
                     substitutions.append({"insteadOf": instead, "use": use})
+        summary = _text(raw.get("summary"), 500)
+        if summary and find_forbidden(summary, terms, diet_type):
+            issues.append("The summary mentions an excluded food")
         guides = {
-            "summary": _text(raw.get("summary"), 500),
+            "summary": summary,
             "substitutions": substitutions,
-            "hydrationTips": _strings(raw.get("hydration_tips"), 6, 160),
-            "eatingOut": _strings(raw.get("eating_out_tips"), 6, 200),
-            "notes": _strings(raw.get("notes"), 6, 200),
+            "hydrationTips": clean(_strings(raw.get("hydration_tips"), 6, 160)),
+            "eatingOut": clean(_strings(raw.get("eating_out_tips"), 6, 200)),
+            "notes": clean(_strings(raw.get("notes"), 6, 200)),
         }
         if not guides["summary"]:
             issues.append("Plan summary is missing")
         if len(guides["eatingOut"]) < 2:  # type: ignore[arg-type]
-            issues.append("Add at least two eating-out tips")
-        if find_forbidden(" ".join([*guides["notes"], *guides["eatingOut"]]), terms, diet_type):  # type: ignore[misc]
-            issues.append("A tip suggests an excluded food")
+            issues.append("Add at least two eating-out tips that do not name excluded foods")
         result["guides"] = guides
     if issues:
         raise PlanValidationError(issues)

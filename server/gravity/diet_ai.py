@@ -48,7 +48,7 @@ What to produce:
 Food rules:
 - Use affordable foods commonly sold in Indian towns: roti, rice, dal, poha, besan, oats, millets (jowar, bajra, ragi), paneer, curd, milk, eggs, chicken, fish, soy chunks, chana, rajma, sprouts, peanuts, seasonal vegetables and fruit, and similar local ingredients.
 - Follow the diet type exactly. Vegetarian: no meat, fish or eggs. Eggetarian: eggs allowed, no meat or fish. Vegan: no animal products at all, including milk, curd, paneer, ghee, butter and honey. Jain: vegetarian with no eggs and no onion, garlic, potato, carrot, radish, beetroot, ginger, mushroom or other root vegetables.
-- Never include any food listed in excludedFoods, or dishes made from it, in any option, grocery item or tip.
+- Never include any food listed in excludedFoods, or dishes made from it, in any option, grocery item or tip. Do not mention excluded foods anywhere, not even to say the plan avoids them.
 - Match the cuisine preference and keep the daily food cost of option A within the stated budget.
 - Give quantities a person can follow at home: grams, katori, cups, pieces, rotis or ml.
 - Use exactly the meal slots listed in mealSlots for every day, and no others. Time the larger carbohydrate meals around trainingTime when the member trains.
