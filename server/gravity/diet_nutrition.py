@@ -620,7 +620,8 @@ def _option(raw: object) -> dict[str, object] | None:
                 items.append({"food": food, "quantity": quantity})
     kcal = _whole(raw.get("approx_kcal"))
     protein = _whole(raw.get("approx_protein_g"))
-    title = _text(raw.get("title"), 80)
+    # The AI sometimes labels dishes itself ("A: Poha"); the page already shows Option A/B.
+    title = re.sub(r"^(option\s*)?[AB]\s*[:.)-]\s*", "", _text(raw.get("title"), 80), flags=re.IGNORECASE)
     if not title or not items or kcal is None or protein is None or not 0 < kcal < 2000 or not 0 <= protein < 150:
         return None
     return {"title": title, "items": items, "kcal": kcal, "proteinG": protein}

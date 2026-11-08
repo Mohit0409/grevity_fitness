@@ -410,15 +410,17 @@ def render_plan_pdf(
 
     for week in weeks:
         if monthly:
-            doc.ensure(90)
-            doc.rect(MARGIN, doc.y - 30, content_w, 32, brand.dark)
+            theme_lines = wrap(str(week.get("theme") or ""), 8.5, content_w - 20)[:3] if week.get("theme") else []
+            band_h = 22 + 11 * len(theme_lines)
+            doc.ensure(band_h + 70)
+            doc.rect(MARGIN, doc.y - band_h, content_w, band_h + 2, brand.dark)
             doc.text(MARGIN + 10, doc.y - 13, f"WEEK {week['week']}", 12, bold=True, rgb=brand.accent)
             week_targets = week.get("targets") if isinstance(week.get("targets"), Mapping) else None
             if week_targets:
                 doc.text(PAGE_W - MARGIN - 10, doc.y - 13, f"{week_targets['calories']} kcal  |  {week_targets['proteinG']} g protein a day", 9, bold=True, rgb=WHITE, align="right")
-            if week.get("theme"):
-                doc.text(MARGIN + 10, doc.y - 25, wrap(str(week["theme"]), 8.5, content_w - 20)[0], 8.5, rgb=(0.85, 0.85, 0.85))
-            doc.y -= 44
+            for index, line in enumerate(theme_lines):
+                doc.text(MARGIN + 10, doc.y - 25 - index * 11, line, 8.5, rgb=(0.85, 0.85, 0.85))
+            doc.y -= band_h + 12
         elif week.get("theme"):
             for line in wrap(str(week["theme"]), 9.5, content_w):
                 doc.text(MARGIN, doc.y, line, 9.5, bold=True, rgb=INK)
@@ -459,27 +461,30 @@ def render_plan_pdf(
 
         groceries = week.get("groceryList") or []
         if groceries:
-            doc.ensure(60)
-            label = f"Week {week['week']} grocery list" if monthly else "Grocery list for the week"
-            cost = f"  (food for the week costs about Rs.{week['approxWeekCostInr']})" if week.get("approxWeekCostInr") else ""
-            doc.text(MARGIN, doc.y - 4, label + cost, 11, bold=True, rgb=INK)
-            doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
-            doc.y -= 24
             half_w = (content_w - 16) / 2
             entries: list[tuple[str, bool]] = []
             for group in groceries:  # type: ignore[union-attr]
                 entries.append((str(group["category"]).upper(), True))
                 entries += [(f"[  ] {item['item']}: {item['quantity']}", False) for item in group["items"]]
-            per_column = (len(entries) + 1) // 2
-            columns_of_entries = [entries[:per_column], entries[per_column:]]
-            height = per_column * 12 + 4
-            if doc.ensure(height):
-                doc.y -= 4
-            for column_index, column_entries in enumerate(columns_of_entries):
-                x = MARGIN + column_index * (half_w + 16)
-                for line_index, (text, header) in enumerate(column_entries):
-                    doc.text(x, doc.y - line_index * 12, wrap(text, 8.5, half_w)[0], 7.5 if header else 8.5, bold=header, rgb=GREY if header else INK)
-            doc.y -= height + 8
+            # Keep the heading with at least a few rows; then flow the list in two columns across pages.
+            doc.ensure(min(40 + ((len(entries) + 1) // 2) * 12, 140))
+            label = f"Week {week['week']} grocery list" if monthly else "Grocery list for the week"
+            cost = f"  (food for the week costs about Rs.{week['approxWeekCostInr']})" if week.get("approxWeekCostInr") else ""
+            doc.text(MARGIN, doc.y - 4, label + cost, 11, bold=True, rgb=INK)
+            doc.rect(MARGIN, doc.y - 10, 28, 2, brand.accent)
+            doc.y -= 24
+            while entries:
+                rows = max(1, int((doc.y - (MARGIN + 34)) // 12))
+                chunk, entries = entries[:rows * 2], entries[rows * 2:]
+                per_column = (len(chunk) + 1) // 2
+                for column_index, column_entries in enumerate((chunk[:per_column], chunk[per_column:])):
+                    x = MARGIN + column_index * (half_w + 16)
+                    for line_index, (text, header) in enumerate(column_entries):
+                        doc.text(x, doc.y - line_index * 12, wrap(text, 8.5, half_w)[0], 7.5 if header else 8.5, bold=header, rgb=GREY if header else INK)
+                doc.y -= per_column * 12 + 4
+                if entries:
+                    doc.new_page()
+            doc.y -= 8
         prep = list(week.get("prepTips") or [])  # type: ignore[arg-type]
         if prep:
             section(f"Week {week['week']} meal prep" if monthly else "Meal prep for the week", prep)
