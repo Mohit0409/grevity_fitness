@@ -126,7 +126,7 @@ class Settings:
     biometric_adms_real_outbound_pins: tuple[str, ...]
     diet_plan_enabled: bool = False
     anthropic_api_key: str = ""
-    diet_ai_model: str = "claude-opus-5-5"
+    diet_ai_model: str = "claude-sonnet-5-5"
     diet_ai_effort: str = "low"
     diet_translate_model: str = "claude-sonnet-5-5"
     diet_bca_model: str = "claude-sonnet-5-5"
@@ -167,7 +167,7 @@ class Settings:
         razorpay_mode = values.get("RAZORPAY_MODE", "test").strip().lower() or "test"
         if razorpay_mode not in {"test", "live"}:
             raise ValueError("RAZORPAY_MODE must be test or live")
-        diet_ai_model = values.get("DIET_AI_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"
+        diet_ai_model = values.get("DIET_AI_MODEL", "claude-sonnet-5-5").strip() or "claude-sonnet-5-5"
         if not re.fullmatch(r"claude-[a-z0-9-]{3,60}", diet_ai_model):
             raise ValueError("DIET_AI_MODEL must be a Claude model id")
         diet_ai_effort = values.get("DIET_AI_EFFORT", "low").strip().lower() or "low"

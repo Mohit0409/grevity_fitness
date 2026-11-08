@@ -349,6 +349,21 @@ class NutritionTests(unittest.TestCase):
         with self.assertRaises(PlanValidationError):
             validate_week(raw, snapshot, targets["weeks"][0], week=1, with_guides=True)
 
+    def test_days_short_of_protein_are_sent_back(self):
+        snapshot = validate_input(payload())
+        targets = compute_targets(snapshot)
+        raw = plan_for(build_request(snapshot, targets))
+        for meal in raw["days"][4]["meals"]:
+            meal["options"][0]["approx_protein_g"] = 10
+            meal["options"][1]["approx_protein_g"] = 10
+        with self.assertRaises(PlanValidationError) as caught:
+            validate_week(raw, snapshot, targets["weeks"][0], week=1, with_guides=True)
+        self.assertTrue(any(issue.startswith("Day 5 has 50 g protein") for issue in caught.exception.issues), caught.exception.issues)
+
+    def test_plans_use_the_sonnet_model_unless_configured(self):
+        self.assertEqual(Settings.load(root_dir=ROOT, environ={"SECRET_KEY": TEST_SECRET}).diet_ai_model, "claude-sonnet-5-5")
+        self.assertEqual(Settings.load(root_dir=ROOT, environ={"SECRET_KEY": TEST_SECRET, "DIET_AI_MODEL": "claude-opus-5-5"}).diet_ai_model, "claude-opus-5-5")
+
     def test_old_plans_are_shown_in_the_new_shape(self):
         old = {
             "summary": "Old plan", "notes": ["n"], "hydrationTips": [], "substitutions": [],

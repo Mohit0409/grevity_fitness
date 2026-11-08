@@ -647,6 +647,7 @@ def validate_week(
     diet_type = str(snapshot["dietType"])
     required = REQUIRED_SLOTS[int(snapshot["mealsPerDay"])]  # type: ignore[arg-type]
     target_kcal = int(week_targets["calories"])  # type: ignore[arg-type]
+    target_protein = int(week_targets["proteinG"])  # type: ignore[arg-type]
     days_raw = raw.get("days")
     if not isinstance(days_raw, list) or len(days_raw) != 7:
         raise PlanValidationError(["The week must contain exactly 7 days"])
@@ -692,6 +693,9 @@ def validate_week(
         total = sum(int(meal["options"][0]["kcal"]) for meal in meals)  # type: ignore[index]
         if meals and not 0.85 * target_kcal <= total <= 1.15 * target_kcal:
             issues.append(f"Day {index} totals {total} kcal against a {target_kcal} kcal target")
+        protein = sum(int(meal["options"][0]["proteinG"]) for meal in meals)  # type: ignore[index]
+        if meals and protein < 0.85 * target_protein:
+            issues.append(f"Day {index} has {protein} g protein against a {target_protein} g target; add protein-rich foods")
         cost = _whole(day.get("approx_cost_inr"))
         days.append({
             "day": f"Day {index}",
