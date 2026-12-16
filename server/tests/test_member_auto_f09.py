@@ -64,6 +64,22 @@ class MemberAutoF09Tests(unittest.TestCase):
    self.assertNotIn('SECRET_TEMPLATE',all_text); self.assertNotIn('SECRET_PHOTO',all_text)
    self.assertEqual(c.execute("SELECT enrolled_status FROM biometric_person_mappings WHERE person_id=?",(m['id'],)).fetchone()[0],'registered')
 
+ def staff(self,suffix='20',status='active'):
+  return self.software.create_customer_bundle({'personType':'staff','displayName':'Auto Staff '+suffix,'phone':'+9198765400'+suffix,'designation':'trainer','status':status,'joinedAt':self.clock.value-86400},actor_admin_user_id='admin-1')['customer']
+ def test_staff_enrollment_reaches_door_access_without_a_membership(self):
+  st=self.staff('20'); started=self.bio.start_enrollment(st['id'],enrollment_mode='both',actor_admin_user_id='admin-1'); self.assertEqual(started['phase'],'creating_pin')
+  status,wire=self.poll(); self.assertEqual(status,200); self.assertIn(':DATA UPDATE user ',wire); self.assertNotIn('userauthorize',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); status,wire=self.poll(); self.assertIn('ENROLL_BIO TYPE=1',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); status,wire=self.poll(); self.assertIn('ENROLL_BIO TYPE=9',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); self.assertEqual(self.bio.enrollment_status(st['id'])['phase'],'enabling_access')
+  status,wire=self.poll(); self.assertIn('DATA UPDATE userauthorize',wire)
+  self.assertEqual(self.ack(wire),(200,'OK')); self.assertEqual(self.bio.enrollment_status(st['id'])['phase'],'complete')
+ def test_inactive_staff_cannot_be_given_door_access(self):
+  st=self.staff('21',status='disabled'); self.bio.start_enrollment(st['id'],enrollment_mode='fingerprint',actor_admin_user_id='admin-1')
+  status,wire=self.poll(); self.ack(wire); status,wire=self.poll(); self.assertIn('ENROLL_BIO TYPE=1',wire)
+  code,_=self.ack(wire); self.assertEqual(code,400)
+  self.assertNotEqual(self.bio.enrollment_status(st['id'])['phase'],'complete'); self.assertEqual(self.poll(),(200,'OK'))
+  self.assertNotEqual(self.bio.enrollment_status(st['id'])['phase'],'complete')
  def test_fingerprint_only_is_pin_then_fingerprint_then_access(self):
   m=self.member('41'); started=self.bio.start_enrollment(m['id'],enrollment_mode='fingerprint',actor_admin_user_id='admin-1')
   self.assertEqual((started['phase'],started['enrollmentMode']),('creating_pin','fingerprint'))

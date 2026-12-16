@@ -1606,6 +1606,27 @@ test('member F09 setup supports fingerprint-only and safe finish-with-fingerprin
   expect(runtimeProblems).toEqual([]);
 });
 
+test('staff profile offers F09 fingerprint and face setup', async ({ page }) => {
+  const runtimeProblems = watchRuntime(page);
+  const fixture = await mockAdminSoftware(page);
+  await page.goto('/admin');
+  await page.locator('#membersNav').click();
+  await page.locator('#personTypeFilter').selectOption('staff');
+  const row = page.locator('#membersBody tr').filter({ hasText: 'Asha Trainer' });
+  await row.getByRole('button', { name: 'Open' }).click();
+  const drawer = page.locator('#customerDrawer');
+  await expect(drawer).toContainText('Staff record');
+  await expect(drawer).toContainText('F09 setup');
+  await expect(drawer).toContainText('Staff door access stays on while the staff record is active');
+  await drawer.getByRole('button', { name: 'Start fingerprint F09 setup' }).click();
+  await expect.poll(() => fixture.enrollmentStartBodies.length).toBe(1);
+  expect(fixture.enrollmentStartBodies[0]).toMatchObject({ customerId: 'staff-asha', mode: 'fingerprint' });
+  fixture.setEnrollmentPhase('staff-asha', 'starting_face', '905', null, 'both');
+  await drawer.getByRole('button', { name: 'Refresh status' }).click();
+  await expect(drawer).toContainText('Fingerprint enrollment complete for PIN 905. Preparing face enrollment');
+  expect(runtimeProblems).toEqual([]);
+});
+
 test('add member exposes fingerprint, face and both F09 choices', async ({ page }) => {
   await mockAdminSoftware(page);
   await page.goto('/admin');

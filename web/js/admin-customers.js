@@ -333,7 +333,7 @@
       const status = document.createElement('p'); status.className = 'field-hint';
       const failedLabel = item.failedStep === 'access'
         ? `${completedBiometric} for PIN ${pin}. Door authorization failed and Gravity will retry access automatically.`
-        : `F09 PIN ${pin || ''} setup failed${item.failedStep ? ` during ${item.failedStep.replaceAll('_', ' ')}` : ''}. Retry when the member is at the machine.`;
+        : `F09 PIN ${pin || ''} setup failed${item.failedStep ? ` during ${item.failedStep.replaceAll('_', ' ')}` : ''}. Retry when ${isStaff(member) ? 'the staff member' : 'the member'} is at the machine.`;
       const labels = {
         not_started: 'F09 setup has not started. Fingerprint-only is recommended unless face access is also needed.',
         setup_pending: `F09 PIN is reserved and ready to start (${modeLabel}).`,
@@ -378,7 +378,7 @@
   function renderF09Setup(root, member) {
     const section = document.createElement('section'); section.className = 'profile-section';
     const head = document.createElement('div'); head.className = 'profile-section-head'; const title = document.createElement('h4'); title.textContent = 'F09 setup'; head.appendChild(title);
-    const note = document.createElement('p'); note.className = 'field-hint'; note.textContent = 'New members can use fingerprint only, face only, or both. Gravity never stores or copies biometric templates or enrollment photos. Existing F09 biometrics are not changed unless you explicitly start an enrollment action.';
+    const note = document.createElement('p'); note.className = 'field-hint'; note.textContent = (isStaff(member) ? 'Staff can use fingerprint only, face only, or both. Staff door access stays on while the staff record is active and is switched off when it is marked inactive. ' : 'New members can use fingerprint only, face only, or both. ') + 'Gravity never stores or copies biometric templates or enrollment photos. Existing F09 biometrics are not changed unless you explicitly start an enrollment action.';
     const holder = document.createElement('div'); holder.className = 'mini-history'; section.append(head, note, holder); root.appendChild(section);
     if (hasPermission('biometric.manage')) refreshF09Enrollment(holder, member); else holder.appendChild(document.createTextNode('Biometric setup requires biometric management permission.'));
   }
@@ -414,6 +414,7 @@
       const photo = document.createElement('button'); photo.type = 'button'; photo.className = 'ghost'; photo.textContent = 'Change photo'; photo.disabled = !hasPermission('members.manage'); photo.addEventListener('click', () => changeProfilePhoto(member, photo));
       const toggle = document.createElement('button'); toggle.type = 'button'; toggle.id = 'customerAccessToggle'; toggle.className = 'ghost'; toggle.textContent = member.status === 'active' ? 'Mark inactive' : 'Mark active'; toggle.disabled = !hasPermission('members.manage'); toggle.addEventListener('click', () => toggleStatus(toggle));
       actions.append(edit, photo, toggle); body.appendChild(actions);
+      renderF09Setup(body, member);
       window.GravityBiometricAdmin?.renderPersonAttendance?.(body, member);
       return;
     }

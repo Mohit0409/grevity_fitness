@@ -986,7 +986,7 @@ class BiometricService:
             connection.execute("BEGIN IMMEDIATE")
             person=connection.execute("SELECT id,display_name,person_type,status FROM customers WHERE id=? AND status!='deleted'",(person_id,)).fetchone()
             if person is None: raise BiometricNotFound("Person not found")
-            if person["person_type"] != "member": raise BiometricValidationError({"personId":"Automatic F09 enrollment is currently for members only"})
+            if person["person_type"] not in {"member", "staff"}: raise BiometricValidationError({"personId":"Automatic F09 enrollment is for members and staff only"})
             device=self._enrollment_device(connection)
             mapping=connection.execute("SELECT * FROM biometric_person_mappings WHERE device_id=? AND person_id=? AND enabled=1",(device["id"],person_id)).fetchone()
             if mapping is None:

@@ -395,7 +395,7 @@ class BiometricAccessSyncService:
             mapping = connection.execute("SELECT * FROM biometric_person_mappings WHERE id=?", (mapping["id"],)).fetchone()
             desired = self._desired_for_mapping(connection, mapping)
             if not desired["enabled"]:
-                raise ValueError("Member must have an active membership before F09 access can be enabled")
+                raise ValueError("This person must be active (members also need an active membership) before F09 access can be enabled")
             _changed, queued = self._upsert_desired(connection, device, desired)
             if not queued:
                 raise ValueError("F09 access command was not queued after biometric enrollment")
@@ -457,7 +457,7 @@ class BiometricAccessSyncService:
             mapping = connection.execute("SELECT * FROM biometric_person_mappings WHERE id=?", (mapping["id"],)).fetchone()
             desired = self._desired_for_mapping(connection, mapping)
             if not desired["enabled"]:
-                raise RuntimeError("Member must have an active membership before F09 access can be enabled")
+                raise RuntimeError("This person must be active (members also need an active membership) before F09 access can be enabled")
             _changed, queued = self._upsert_desired(connection, device, desired)
             if not queued:
                 raise RuntimeError("F09 access command was not queued after fingerprint-only completion")
@@ -484,7 +484,7 @@ class BiometricAccessSyncService:
             connection.execute("UPDATE biometric_person_mappings SET enrolled_status='registered',updated_at=? WHERE id=?", (self._now(),mapping_id))
             mapping = connection.execute("SELECT * FROM biometric_person_mappings WHERE id=?", (mapping_id,)).fetchone()
             desired = self._desired_for_mapping(connection,mapping)
-            if not desired["enabled"]: raise RuntimeError("Member must have an active membership before F09 access can be enabled")
+            if not desired["enabled"]: raise RuntimeError("This person must be active (members also need an active membership) before F09 access can be enabled")
             changed, queued = self._upsert_desired(connection,self._device(connection,device_id),desired)
             if not queued: raise RuntimeError("F09 access command was not queued")
             self.admin_service._audit(connection,actor_admin_user_id,"biometric_enrollment_completed",target_type="customer",target_id=str(mapping["person_id"]),metadata={"deviceId":device_id,"deviceUserId":pin})
